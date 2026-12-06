@@ -76,6 +76,9 @@ pub struct App {
     pub github_app: Option<crate::github_app::GithubApp>,
     pub index: RwLock<Index>,
     pub snapshot: RwLock<Arc<Snapshot>>,
+    /// A snapshot is hundreds of megabytes while it is built, so two at once
+    /// double the peak of the heap.
+    pub recomputing: std::sync::Mutex<()>,
     pub secure_cookies: bool,
     pub health: RwLock<Arc<crate::health::Health>>,
     /// nixpkgs channels next to master, in the configured order.
@@ -120,6 +123,7 @@ impl App {
     }
 
     pub fn recompute(&self) -> Result<()> {
+        let _one = self.recomputing.lock().unwrap_or_else(|e| e.into_inner());
         let start = std::time::Instant::now();
         let mut prs = self.store.prs()?;
         crate::changed::apply(&mut prs);
