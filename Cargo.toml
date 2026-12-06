@@ -43,6 +43,7 @@ jsonwebtoken = "9"
 ring = "0.17"
 zstd = "0.13"
 html-macro = { path = "html-macro" }
+tikv-jemallocator = "0.6"
 
 [profile.release]
 strip = true

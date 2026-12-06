@@ -72,6 +72,7 @@
               pkgs.rustfmt
               pkgs.rust-analyzer
               pkgs.pkg-config
+              pkgs.rust-jemalloc-sys
               pkgs.jq
               (treefmtFor system).config.build.wrapper
             ]

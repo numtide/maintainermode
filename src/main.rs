@@ -1706,6 +1706,12 @@ async fn run(cli: Cli) -> Result<i32> {
     }
 }
 
+// glibc malloc gives memory back only from the top of each arena. The
+// snapshots are built and dropped on many threads, and the heap grew by
+// 250 MiB per hour.
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
