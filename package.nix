@@ -3,6 +3,7 @@
   rustPlatform,
   callPackage,
   makeWrapper,
+  rust-jemalloc-sys,
   git,
   # anything that answers `nix eval --json --file`; null leaves `nix` from PATH
   evaluator ? null,
@@ -36,6 +37,8 @@ rustPlatform.buildRustPackage {
   // lib.optionalAttrs (rev != null) { MAINTAINER_MODE_REV = rev; };
 
   nativeBuildInputs = [ makeWrapper ];
+  # the configure script of the vendored jemalloc fails in a debug build under the hardening flags
+  buildInputs = [ rust-jemalloc-sys ];
   nativeCheckInputs = [ git ];
 
   postInstall = lib.optionalString (evaluator != null) ''

@@ -1055,6 +1055,7 @@ async fn run(cli: Cli) -> Result<i32> {
                 bot_token: bot_token.clone(),
                 github_app,
                 snapshot: Default::default(),
+                recomputing: Default::default(),
                 secure_cookies: public_url.starts_with("https://"),
                 hydra: Default::default(),
                 updatebot: Default::default(),
@@ -1152,6 +1153,7 @@ async fn run(cli: Cli) -> Result<i32> {
                 bot_token: None,
                 github_app: None,
                 snapshot: Default::default(),
+                recomputing: Default::default(),
                 secure_cookies: false,
                 hydra: Default::default(),
                 updatebot: Default::default(),
@@ -1207,6 +1209,7 @@ async fn run(cli: Cli) -> Result<i32> {
                 bot_token: None,
                 github_app: None,
                 snapshot: Default::default(),
+                recomputing: Default::default(),
                 secure_cookies: false,
                 hydra: Default::default(),
                 updatebot: Default::default(),
@@ -1702,6 +1705,12 @@ async fn run(cli: Cli) -> Result<i32> {
         }
     }
 }
+
+// glibc malloc gives memory back only from the top of each arena. The
+// snapshots are built and dropped on many threads, and the heap grew by
+// 250 MiB per hour.
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 #[tokio::main]
 async fn main() {

@@ -951,6 +951,7 @@ pub(crate) mod tests {
             bot_token: None,
             index: std::sync::RwLock::new(index),
             snapshot: Default::default(),
+            recomputing: Default::default(),
             secure_cookies: false,
             health: Default::default(),
             channels: Default::default(),
