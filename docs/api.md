@@ -103,6 +103,21 @@ The NixOS module lets each address send 10 requests a second, after a
 burst of 50. Over that, the server answers 429. Wait a second, then send
 the request again.
 
+## From another site (CORS)
+
+A page of another site can read each `GET` endpoint that is not private,
+without a server of its own:
+
+```js
+const r = await fetch("https://<host>/api/v1/status");
+```
+
+The answer has `Access-Control-Allow-Origin: *`, and it shows `ETag` to the
+page. A preflight request gets a 204 that allows `GET`, `HEAD` and the
+`If-None-Match` header, for one day. The private endpoints and the `POST`
+endpoints have no such header, and no answer allows credentials: a page of
+another site cannot use your session or your API token.
+
 ## `GET /api/v1/prs`
 
 | Parameter | Meaning                                                                                                         |

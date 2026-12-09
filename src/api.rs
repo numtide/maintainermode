@@ -5,8 +5,9 @@
 //! site to its endpoints. The tests at the bottom fail when a page, a tab or
 //! an endpoint is not in them.
 
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -756,6 +757,7 @@ async fn index() -> Json<Value> {
             "lists return at most limit items (default {LIMIT}, at most {MAX_LIMIT}); pass next_cursor as cursor for the next page"
         ),
         "private": "a private endpoint answers only for you: send your session cookie, or Authorization: Bearer <your API token>",
+        "cors": "a page of another site can read every GET endpoint that is not private",
         "endpoints": endpoints,
         "pages": pages,
     }))
@@ -764,6 +766,59 @@ async fn index() -> Json<Value> {
 /// Paths that answer only for the caller, for `Cache-Control`.
 pub(crate) fn is_private(path: &str) -> bool {
     ENDPOINTS.iter().any(|e| e.private && e.path == path)
+}
+
+/// What a page of another site can read: the public `GET` endpoints.
+fn open(method: &Method, path: &str) -> bool {
+    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+        && (path == "/api/v1" || path.starts_with("/api/v1/"))
+        && !is_private(path)
+        && !path.starts_with("/api/v1/login")
+        && path != "/api/v1/reports"
+}
+
+/// CORS for the public endpoints: any origin reads them, and a preflight
+/// gets its answer here, because the router has no `OPTIONS` route. No
+/// answer allows credentials, so a browser gives no other site an answer
+/// that a cookie made, and `Authorization` is not an allowed header.
+pub(crate) async fn cors(req: Request, next: Next) -> Response {
+    if !open(req.method(), req.uri().path()) {
+        return next.run(req).await;
+    }
+    let any = HeaderValue::from_static("*");
+    if req.method() == Method::OPTIONS
+        && req
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD)
+    {
+        return (
+            StatusCode::NO_CONTENT,
+            [
+                (header::ACCESS_CONTROL_ALLOW_ORIGIN, any),
+                (
+                    header::ACCESS_CONTROL_ALLOW_METHODS,
+                    HeaderValue::from_static("GET, HEAD"),
+                ),
+                (
+                    header::ACCESS_CONTROL_ALLOW_HEADERS,
+                    HeaderValue::from_static("If-None-Match"),
+                ),
+                (
+                    header::ACCESS_CONTROL_MAX_AGE,
+                    HeaderValue::from_static("86400"),
+                ),
+            ],
+        )
+            .into_response();
+    }
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, any);
+    h.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static("ETag"),
+    );
+    res
 }
 
 /// The parameters of every endpoint, by name: the query and the path of a
@@ -1290,6 +1345,68 @@ pub(crate) fn person_value(app: &App, login: &str) -> Value {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn another_site_reads_the_public_endpoints_only() {
+        let site = crate::e2e::serve(crate::sets::tests::app(&["hello"])).await;
+        let send = |method: reqwest::Method, path: &str, preflight: bool| {
+            let mut rb = site
+                .client
+                .request(method, format!("{}{path}", site.base))
+                .header("origin", "https://example.com");
+            if preflight {
+                rb = rb.header("access-control-request-method", "GET");
+            }
+            async move { rb.send().await.unwrap() }
+        };
+        let get = |r: &reqwest::Response, name: &str| {
+            r.headers()
+                .get(name)
+                .map(|v| v.to_str().unwrap().to_string())
+        };
+        const ORIGIN: &str = "access-control-allow-origin";
+
+        for path in ["/api/v1", "/api/v1/status", "/api/v1/packages/index"] {
+            let r = send(reqwest::Method::GET, path, false).await;
+            assert_eq!(get(&r, ORIGIN).as_deref(), Some("*"), "{path}");
+            assert_eq!(
+                get(&r, "access-control-expose-headers").as_deref(),
+                Some("ETag")
+            );
+            assert_eq!(get(&r, "access-control-allow-credentials"), None);
+        }
+
+        let r = send(reqwest::Method::OPTIONS, "/api/v1/status", true).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        assert_eq!(get(&r, ORIGIN).as_deref(), Some("*"));
+        assert_eq!(
+            get(&r, "access-control-allow-methods").as_deref(),
+            Some("GET, HEAD")
+        );
+        assert_eq!(
+            get(&r, "access-control-allow-headers").as_deref(),
+            Some("If-None-Match")
+        );
+        assert_eq!(get(&r, "access-control-allow-credentials"), None);
+
+        // private data, the endpoints that write, and the pages stay closed
+        for path in [
+            "/api/v1/needs",
+            "/api/v1/sets",
+            "/api/v1/reports",
+            "/review",
+        ] {
+            let r = send(reqwest::Method::GET, path, false).await;
+            assert_eq!(get(&r, ORIGIN), None, "{path}");
+            let r = send(reqwest::Method::OPTIONS, path, true).await;
+            assert_ne!(r.status(), StatusCode::NO_CONTENT, "{path}");
+            assert_eq!(get(&r, ORIGIN), None, "{path}");
+        }
+        for path in ["/api/v1/reports", "/api/v1/login"] {
+            let r = send(reqwest::Method::POST, path, false).await;
+            assert_eq!(get(&r, ORIGIN), None, "{path}");
+        }
+    }
 
     #[test]
     fn a_page_carries_the_cursor_of_the_next() {

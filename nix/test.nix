@@ -464,6 +464,10 @@ pkgs.testers.runNixOSTest {
     machine.succeed("grep -q '\"python3Packages.requests\":\\[\"requests\",\"2.31\"\\]' /tmp/pi.json && grep -q '\"requests\":\\[\"python3Packages.requests\"\\]' /tmp/pi.json")
     machine.succeed("curl -sf -H 'Accept-Encoding: gzip' -D /tmp/pigz.h -o /tmp/pi.gz http://127.0.0.1:8790/api/v1/packages/index && grep -qi '^content-encoding: gzip' /tmp/pigz.h && gzip -dc /tmp/pi.gz > /tmp/pi2.json && cmp /tmp/pi.json /tmp/pi2.json")
     machine.succeed("curl -s -o /dev/null -w '%{http_code}' -H 'If-None-Match: \"1111111111111111111111111111111111111111\"' http://127.0.0.1:8790/api/v1/packages/index > /tmp/pi.code && grep -q 304 /tmp/pi.code")
+    # a page of another site reads the public API, and not the private one
+    machine.succeed("curl -sf -H 'Origin: https://example.com' -D /tmp/cors.h -o /dev/null http://127.0.0.1:8790/api/v1/status && grep -qi '^access-control-allow-origin: \\*' /tmp/cors.h")
+    machine.succeed("curl -s -X OPTIONS -H 'Origin: https://example.com' -H 'Access-Control-Request-Method: GET' -D /tmp/pre.h -o /dev/null http://127.0.0.1:8790/api/v1/status && grep -q '^HTTP/1.1 204' /tmp/pre.h && grep -qi '^access-control-allow-methods: GET, HEAD' /tmp/pre.h")
+    machine.succeed("curl -s -H 'Origin: https://example.com' -D /tmp/nocors.h -o /dev/null http://127.0.0.1:8790/api/v1/needs && ! grep -qi '^access-control' /tmp/nocors.h")
     machine.succeed("cd /tmp/scan && MAINTAINER_MODE_UPLOAD_TOKEN=vmtoken maintainer-mode submit --to http://127.0.0.1:8790 > /tmp/submit.json && grep -q '\"kept\":2' /tmp/submit.json && grep -q '\"dropped\":2' /tmp/submit.json && grep -q '\"name\":\"default\"' /tmp/submit.json")
     # a named set, and a public flake set from the owner's own scan
     machine.fail("cd /tmp/scan && MAINTAINER_MODE_UPLOAD_TOKEN=vmtoken maintainer-mode submit --to http://127.0.0.1:8790 --name site --public-flake https://127.0.0.1/x.tar.gz#x")

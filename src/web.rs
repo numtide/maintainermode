@@ -321,6 +321,7 @@ pub fn router(app: Shared) -> Router {
         .layer(axum::middleware::from_fn(crate::me::no_store))
         .layer(axum::middleware::from_fn(same_origin))
         .layer(axum::middleware::from_fn(crate::assets::etag))
+        .layer(axum::middleware::from_fn(crate::api::cors))
         .layer(axum::middleware::from_fn(crate::telemetry::track))
         .with_state(app)
 }
