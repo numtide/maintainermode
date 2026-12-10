@@ -532,7 +532,7 @@ fn severity_html(w: &Worst) -> Html {
 
 /// The tracker's advisories with the worst severity of their CVEs, the
 /// worst first.
-pub(super) fn rated<'a>(h: &Health, list: &[&'a Advisory]) -> Vec<(&'a Advisory, Worst)> {
+pub(crate) fn rated<'a>(h: &Health, list: &[&'a Advisory]) -> Vec<(&'a Advisory, Worst)> {
     let mut v: Vec<(&Advisory, Worst)> = list
         .iter()
         .map(|a| (*a, severity::worst(h, &a.cves)))

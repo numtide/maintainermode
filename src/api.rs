@@ -322,6 +322,14 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[
         cli: By("get"),
     },
     Endpoint {
+        path: "/api/v1/advisories",
+        about: "Every open advisory in one answer, not paged: each attribute with an open advisory, its master version, and each advisory with its affected ranges, its severity and its verdict. A tool reads it once and judges a system on its own machine.",
+        params: &[],
+        private: false,
+        answered: true,
+        cli: By("get"),
+    },
+    Endpoint {
         path: "/api/v1/zhf",
         about: "Zero Hydra Failures: the campaign, its Hydra jobsets, the failing builds now and at the start, the burndown, and the failing jobs of one tab, paged. yours: the packages the caller maintains or watches. unowned: packages with no maintainer that fail themselves. all: every failing job. pick: one direct failure at random, a package with no maintainer when there is one.",
         params: &[
@@ -1019,6 +1027,7 @@ pub(crate) async fn answer(
             .map_err(Fail::Bad)?,
         "/api/v1/first" => paged(&crate::first::rows(app))?,
         "/api/v1/need-help" => paged(&need_help(app))?,
+        "/api/v1/advisories" => crate::advisories::value(app),
         "/api/v1/zhf" => {
             let tab = Args::text(&a.tab).unwrap_or("all");
             if tab == "yours" && caller.is_none() {

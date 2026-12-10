@@ -1,4 +1,5 @@
 mod access;
+mod advisories;
 mod affected;
 mod api;
 mod apitoken;
