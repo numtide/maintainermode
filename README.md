@@ -55,6 +55,9 @@ Sign in with GitHub, and Maintainer Mode shows what you care about:
   requests on what you maintain or watch.
 - **Your system**: upload the closure of your machines, and follow the
   packages you really run. It stays private.
+- **Or no upload at all**: `maintainer-mode audit` and the NixOS module
+  `nixosModules.audit` check a system against the open advisories on your
+  own machine. Nothing leaves it.
 - **Notifications**: an inbox on the site and a private Atom feed for the
   reviews, merges and closes of your own pull requests, and for new
   pull requests, merges, issues, advisories and releases.
@@ -125,7 +128,9 @@ nix build
 ```
 
 The NixOS module is `nixosModules.default`; `nixosModules.instance` sets up
-maintainermode.org. CI is `nix flake check`. More in
+maintainermode.org. `nixosModules.audit` is for any NixOS system: it checks
+the system against the open advisories while it builds (see
+[docs/audit.md](docs/audit.md)). CI is `nix flake check`. More in
 [docs/operations.md](docs/operations.md).
 
 ## Licence

@@ -91,6 +91,73 @@ summary line. `--json` prints the findings as JSON. `--out <directory>` also
 writes `report.txt`, `report.json` and `summary`. No file names a store
 path.
 
+## On NixOS: audit a system while it builds
+
+The flake has a NixOS module, `nixosModules.audit`. It runs the command
+while the system builds, on the closure of that system. The default only
+warns.
+
+```nix
+{
+  imports = [ inputs.maintainermode.nixosModules.audit ];
+
+  maintainer-mode.audit = {
+    enable = true;
+    advisories = ./advisories.json;
+    failOn.exploited = true;
+    failOn.epss = 0.5;
+    allow = [
+      {
+        id = "NIXPKGS-2026-0082";
+        reason = "telnetd is not enabled";
+        until = "2027-01-15";
+      }
+    ];
+  };
+}
+```
+
+- **The advisories.** `advisories` is a saved copy of `/api/v1/advisories`,
+  next to your configuration:
+
+  ```sh
+  curl -o advisories.json https://maintainermode.org/api/v1/advisories
+  ```
+
+  The build makes no request. The result of a build changes only when your
+  configuration changes: a system that built yesterday builds today. Take a
+  newer copy when you update nixpkgs.
+
+- **The candidates.** The module reads the name, the version and the outputs
+  of each attribute of the advisories in `pkgs`, the package set of the
+  system, with its overlays. It instantiates no derivation. For 2,246
+  attributes, this adds no time that shows to the evaluation of a system.
+- **The closure.** The audit reads the closure of the whole system: the
+  kernel, the initrd, `/etc` and the system path.
+- **A failure.** `failOn.exploited`, `failOn.epss` and `failOn.severity` are
+  the rules of [the policy](#the-policy), and `allow` is its list. When an
+  advisory fails the policy, the build of the system fails, and the end of
+  the build log shows the advisory and the rule.
+- **A warning.** The report is in the system, at
+  `/run/current-system/maintainer-mode-audit`. Each activation prints its
+  summary line, so `nixos-rebuild switch` shows it:
+
+  ```
+  maintainer-mode audit: 4 packages with an open advisory: 0 advisories fail the policy, 31 warn, 1 allowed
+    the report: /run/current-system/maintainer-mode-audit/report.txt
+  ```
+
+- **The report alone.** `system.build.maintainer-mode-audit` is the audit
+  without the system around it:
+
+  ```sh
+  nix build .#nixosConfigurations.<host>.config.system.build.maintainer-mode-audit
+  ```
+
+The advisories follow master. Your nixpkgs can be older, and an attribute of
+the advisories can be an alias there. Nix then prints its own warning about
+the alias when the module reads the name.
+
 ## Limits
 
 - A stable channel often takes a patch for an advisory and keeps the
