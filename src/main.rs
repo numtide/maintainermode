@@ -7,6 +7,7 @@ mod archive;
 mod area;
 mod assets;
 mod attrs;
+mod audit;
 mod builds;
 mod built;
 mod bumps;
@@ -442,6 +443,28 @@ enum Command {
     /// the token goes to ~/.config/maintainer-mode/upload-token. It
     /// replaces the token you had.
     Login,
+    /// The open advisories of the packages that a closure holds, judged on
+    /// this machine. It sends nothing. Exit 4 when the policy fails
+    Audit {
+        /// A file with one store path per line, such as the output of
+        /// `nix-store -qR /run/current-system`
+        #[arg(long)]
+        closure: PathBuf,
+        /// What your own package set gives for each attribute of the
+        /// advisories: a JSON list of attr, name, version and outputs
+        #[arg(long)]
+        candidates: PathBuf,
+        /// A saved copy of /api/v1/advisories, instead of a download
+        #[arg(long)]
+        advisories_file: Option<PathBuf>,
+        /// The rules that fail the audit and the advisories you accept, as
+        /// JSON. Without it, every finding is a warning
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Also write report.txt, report.json and summary in this directory
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1678,6 +1701,44 @@ async fn run(cli: Cli) -> Result<i32> {
         Command::Login => {
             login(&cli.server).await?;
             Ok(0)
+        }
+        Command::Audit {
+            closure,
+            candidates,
+            advisories_file,
+            policy,
+            out,
+        } => {
+            // the advisories: a saved copy, or one request to the server
+            let feed = match advisories_file {
+                Some(f) => audit::load_feed(&f)?,
+                None => {
+                    let v = fetch(&cli.server, "/api/v1/advisories").await?;
+                    audit::checked(serde_json::from_value(v).context("read /api/v1/advisories")?)?
+                }
+            };
+            let candidates = audit::load_candidates(&candidates)?;
+            let paths = std::fs::read_to_string(&closure)
+                .with_context(|| format!("read {}", closure.display()))?;
+            let policy = match policy {
+                Some(p) => audit::load_policy(&p)?,
+                None => audit::Policy::default(),
+            };
+
+            let report = audit::audit(&feed, &candidates, &paths, &policy);
+            if let Some(dir) = out {
+                report.write(&dir)?;
+            }
+            if cli.json {
+                out!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                out!("{}", report.text().trim_end());
+            }
+            Ok(if report.failed() {
+                audit::EXIT_POLICY_FAILED
+            } else {
+                0
+            })
         }
         Command::Why {
             pname,

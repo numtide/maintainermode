@@ -570,6 +570,7 @@ raw answer. For a private endpoint, put your API token in
 | `maintainer-mode export`              | `/api/v1/packages/index`                            |
 | `maintainer-mode submit`              | `/api/v1/packages/index` and `POST /api/v1/reports` |
 | `maintainer-mode login`               | `POST /api/v1/login` and `POST /api/v1/login/poll`  |
+| `maintainer-mode audit`               | `/api/v1/advisories`; see [audit.md](audit.md)      |
 | `maintainer-mode why <pname>`         | none: it reads the local report and runs nix        |
 
 `prs` takes `--section`, `--login`, `--limit` and `--cursor`. `mine` takes

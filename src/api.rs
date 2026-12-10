@@ -327,7 +327,7 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[
         params: &[],
         private: false,
         answered: true,
-        cli: By("get"),
+        cli: By("audit"),
     },
     Endpoint {
         path: "/api/v1/zhf",
