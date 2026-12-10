@@ -271,7 +271,7 @@ pub fn fixed_in(ranges: &[Ranges], title: &str, attr: &str, v: &str) -> Option<S
 }
 
 /// A channel that still carries an affected version.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lag {
     pub channel: String,
     pub version: String,
@@ -279,7 +279,7 @@ pub struct Lag {
 }
 
 /// An open advisory against what nixpkgs ships.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status")]
 pub enum Verdict {
     #[serde(rename = "affects_master")]

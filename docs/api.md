@@ -26,6 +26,7 @@ removed, not redirected.
 | `GET /api/v1/search`                          | what the search box finds, or the packages a filter keeps, paged |
 | `GET /api/v1/first`                           | packages for a first contribution, paged                         |
 | `GET /api/v1/need-help`                       | packages with an open advisory, the highest risk first, paged    |
+| `GET /api/v1/advisories`                      | every open advisory in one answer (see below)                    |
 | `GET /api/v1/packages/<name>`                 | one package: health, issues, pull requests and the update bot    |
 | `GET /api/v1/modules/<file>`                  | one NixOS module; `nixos/<name>` also works                      |
 | `GET /api/v1/areas/<path>`                    | one path of the nixpkgs tree                                     |
@@ -466,6 +467,63 @@ The fields:
   (`NIXPKGS-…`), a CVE or an OSV id (`GHSA-…`). Each has `id`, `title`,
   `url` and `packages`. Words never match an advisory.
 
+## `GET /api/v1/advisories`
+
+It gives every open advisory in one answer. A tool reads it once and then
+judges a system on its own machine, so the tool sends one request and no
+closure leaves the machine. It is not paged.
+
+```json
+{
+  "schema": 1,
+  "rev": "<index revision>",
+  "tracker_at": "2026-12-10T07:00:00Z",
+  "packages": {
+    "inetutils": {
+      "pname": "inetutils",
+      "version": "2.7",
+      "advisories": [
+        {
+          "code": "NIXPKGS-2026-0082",
+          "cves": ["CVE-2026-24061"],
+          "title": "telnetd in GNU Inetutils through 2.7 allows …",
+          "issue": null,
+          "ranges": [
+            { "cve": "CVE-2026-24061", "constraints": [["affected", "=<2.7"]] }
+          ],
+          "severity": {
+            "band": "critical",
+            "cvss": 9.8,
+            "from": "cve",
+            "epss": 0.9925,
+            "percentile": 0.99938,
+            "exploitation": "active"
+          },
+          "verdict": { "status": "affects_master" }
+        }
+      ]
+    }
+  }
+}
+```
+
+- `schema`: the version of the answer. It changes when a field changes its
+  meaning.
+- `rev`: the nixpkgs revision of the index. `version` is the version in
+  master at that revision.
+- `tracker_at`: when the server last read the security tracker.
+- `packages`: each attribute of the index with an open advisory. An advisory
+  is open while its nixpkgs issue is open (see
+  [health.md](health.md#affected-versions)).
+- `advisories`: the open advisories of the attribute, the worst severity
+  first. Each has the fields that `GET /api/v1/packages/<name>` gives:
+  `ranges` are the affected versions as the tracker writes them, `severity`
+  is the worst of its CVEs, and `verdict.status` is `affects_master`,
+  `fixed_in_master`, `fixed_everywhere` or `unknown_range`.
+
+An advisory that master fixed stays in the answer: the reader can run an
+older nixpkgs. Compare `ranges` with the version that the system has.
+
 ## `GET /api/v1/packages/index`
 
 It gives the public package list of the current nixpkgs index. The client
@@ -512,6 +570,7 @@ raw answer. For a private endpoint, put your API token in
 | `maintainer-mode export`              | `/api/v1/packages/index`                            |
 | `maintainer-mode submit`              | `/api/v1/packages/index` and `POST /api/v1/reports` |
 | `maintainer-mode login`               | `POST /api/v1/login` and `POST /api/v1/login/poll`  |
+| `maintainer-mode audit`               | `/api/v1/advisories`; see [audit.md](audit.md)      |
 | `maintainer-mode why <pname>`         | none: it reads the local report and runs nix        |
 
 `prs` takes `--section`, `--login`, `--limit` and `--cursor`. `mine` takes

@@ -96,7 +96,7 @@ pub struct Cve {
 }
 
 /// The worst of the CVEs of one advisory.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Worst {
     pub band: Option<Band>,
     pub cvss: Option<f64>,

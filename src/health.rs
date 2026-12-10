@@ -58,7 +58,7 @@ const HYDRA_PER_MINUTE: u32 = 30;
 const PART_WAIT: Duration = Duration::from_secs(4);
 const HYDRA_CACHE_MAX: usize = 20_000;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Advisory {
     /// `NIXPKGS-2026-3072`.
     pub code: String,
