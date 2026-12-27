@@ -1725,7 +1725,7 @@ pub(crate) mod tests {
             mentions: vec![],
         }
     }
-    fn dated_issue(number: u64, created_at: DateTime<Utc>) -> Issue {
+    pub(crate) fn dated_issue(number: u64, created_at: DateTime<Utc>) -> Issue {
         Issue {
             number,
             title: String::new(),

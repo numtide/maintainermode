@@ -1,0 +1,40 @@
+{
+  "code": "NIXPKGS-2026-3980",
+  "title": "perlPackages.Clone: security issues < 0.53",
+  "github_issue": {"url": "https://github.com/nixos/nixpkgs/issues/603612", "number": 603612, "state": "ISSUE_OPENED", "closed_by": []},
+  "suggestions": [
+    {
+      "cve_id": "CVE-2026-151077",
+      "affected_products": [{"name": "Clone", "version_constraints": [["affected", "<0.53"]], "cpes": []}],
+      "packages": {
+        "rclone": {"status": "ignored", "added": false},
+        "cyclone": {"status": "ignored", "added": false},
+        "rclone-ui": {"status": "ignored", "added": false, "package": {"branches": {"master": {"version": "3.7.7", "status": "unknown"}}}},
+        "perlPackages.Clone": {"status": "active", "added": false, "package": {"branches": {"master": {"version": "0.46", "status": "affected"}}}},
+        "perl5Packages.Clone": {"status": "active", "added": false}
+      }
+    },
+    {
+      "cve_id": "CVE-2026-151078",
+      "affected_products": [{"name": "Clone", "version_constraints": [["affected", "<0.53"]], "cpes": []}],
+      "packages": {
+        "rclone": {"status": "ignored", "added": false},
+        "cyclone": {"status": "ignored", "added": false},
+        "rclone-ui": {"status": "ignored", "added": false},
+        "perlPackages.Clone": {"status": "active", "added": false},
+        "perl5Packages.Clone": {"status": "active", "added": false}
+      }
+    },
+    {
+      "cve_id": "CVE-2026-154483",
+      "affected_products": [{"name": "Clone", "version_constraints": [["affected", "<0.53"]], "cpes": []}],
+      "packages": {
+        "rclone": {"status": "ignored", "added": false},
+        "cyclone": {"status": "ignored", "added": false},
+        "rclone-ui": {"status": "ignored", "added": false},
+        "perlPackages.Clone": {"status": "active", "added": false},
+        "perl5Packages.Clone": {"status": "active", "added": false}
+      }
+    }
+  ]
+}
