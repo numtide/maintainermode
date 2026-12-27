@@ -530,12 +530,15 @@ fn severity_html(w: &Worst) -> Html {
     out
 }
 
-/// The tracker's advisories with the worst severity of their CVEs, the
-/// worst first.
-pub(super) fn rated<'a>(h: &Health, list: &[&'a Advisory]) -> Vec<(&'a Advisory, Worst)> {
+/// The tracker's advisories, worst applicable severity first.
+pub(super) fn rated<'a>(
+    h: &Health,
+    attr: &str,
+    list: &[&'a Advisory],
+) -> Vec<(&'a Advisory, Worst)> {
     let mut v: Vec<(&Advisory, Worst)> = list
         .iter()
-        .map(|a| (*a, severity::worst(h, &a.cves)))
+        .map(|a| (*a, h.advisory_severity(attr, a)))
         .collect();
     v.sort_by(|(_, a), (_, b)| {
         b.band.cmp(&a.band).then(
@@ -745,7 +748,7 @@ pub(super) fn advisories_html(
         })
         .collect();
     let advisories: Vec<&Advisory> = list.iter().map(|(a, _)| *a).collect();
-    let mut rows: Vec<(&Advisory, Worst, &Verdict)> = rated(h, &advisories)
+    let mut rows: Vec<(&Advisory, Worst, &Verdict)> = rated(h, attr, &advisories)
         .into_iter()
         .map(|(a, w)| {
             let v = list
@@ -761,7 +764,21 @@ pub(super) fn advisories_html(
         let cves = if a.cves.is_empty() {
             Html::new()
         } else {
-            html!("{} · ", a.cves.join(", "))
+            let assessment = h.assessment(attr, &a.code);
+            let ids = a.cves.iter().map(|id| {
+                let cv = assessment.for_cve(id);
+                if verdict_order(cv) == verdict_order(v) {
+                    return id.clone();
+                }
+                let status = match cv {
+                    Verdict::Affects => "affects master",
+                    Verdict::Unknown => "range unknown",
+                    Verdict::Behind { .. } => "fixed in master",
+                    Verdict::Fixed { .. } => "fixed everywhere",
+                };
+                format!("{id} ({status})")
+            }).collect::<Vec<_>>();
+            html!("{} · ", ids.join(", "))
         };
         html!(
             "<div><a{class} href=\"{}\">{}</a>{} {}{}<div class=\"f6 color-fg-muted\">{cves}{}</div></div>",
@@ -1044,6 +1061,7 @@ pub(crate) struct Tracked<'a> {
     advisory: &'a Advisory,
     severity: Worst,
     verdict: &'a Verdict,
+    cve_verdicts: &'a BTreeMap<String, Verdict>,
 }
 
 /// An OSV record that no advisory of the tracker covers.
@@ -1172,12 +1190,13 @@ pub(crate) fn data<'a>(
         })
         .collect();
     let list: Vec<&Advisory> = open.iter().map(|(a, _)| *a).collect();
-    let advisories = rated(h, &list)
+    let advisories = rated(h, attr, &list)
         .into_iter()
         .map(|(a, severity)| Tracked {
             advisory: a,
             severity,
             verdict: h.verdict(attr, &a.code),
+            cve_verdicts: &h.assessment(attr, &a.code).cves,
         })
         .collect();
     let osv_extra = h.osv_extra(attr);

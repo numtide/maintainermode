@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::affected::{self, Verdict};
 use crate::web::App;
 
 const REPOLOGY: &str = "https://repology.org/api/v1/projects";
@@ -71,6 +72,16 @@ pub struct Advisory {
 }
 
 impl Advisory {
+    /// Several suggestions can describe the same CVE. Check them together.
+    pub(crate) fn ranges_for<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> impl Iterator<Item = &'a affected::Ranges> + Clone {
+        self.ranges
+            .iter()
+            .filter(move |r| r.cve.as_deref() == Some(id))
+    }
+
     pub fn url(&self) -> String {
         format!("https://tracker.security.nixos.org/issues/{}", self.code)
     }
@@ -78,6 +89,20 @@ impl Advisory {
     pub fn issue_url(&self) -> Option<String> {
         self.issue
             .map(|n| format!("https://github.com/NixOS/nixpkgs/issues/{n}"))
+    }
+}
+
+/// Keep the verdict for the issue as a whole for counts and backports.
+/// A CVE with a different range can have a different verdict.
+#[derive(Debug, Clone)]
+pub(crate) struct Assessment {
+    pub verdict: Verdict,
+    pub cves: BTreeMap<String, Verdict>,
+}
+
+impl Assessment {
+    pub fn for_cve(&self, id: &str) -> &Verdict {
+        self.cves.get(id).unwrap_or(&affected::UNKNOWN)
     }
 }
 
@@ -127,7 +152,7 @@ pub struct Health {
     /// attribute → advisory code → its verdict against master and the
     /// channels. Derived, so never stored; see [`Health::assess`].
     #[serde(skip)]
-    pub verdicts: HashMap<String, HashMap<String, crate::affected::Verdict>>,
+    pub(crate) verdicts: HashMap<String, HashMap<String, Assessment>>,
     /// The index and channel revisions the verdicts were made from.
     #[serde(skip)]
     pub assessed: String,
@@ -214,11 +239,36 @@ impl Health {
     }
 
     /// A verdict not made yet is unknown, which keeps the advisory open.
-    pub fn verdict(&self, attr: &str, code: &str) -> &crate::affected::Verdict {
+    pub(crate) fn assessment(&self, attr: &str, code: &str) -> &Assessment {
+        static UNKNOWN: Assessment = Assessment {
+            verdict: Verdict::Unknown,
+            cves: BTreeMap::new(),
+        };
         self.verdicts
             .get(attr)
             .and_then(|m| m.get(code))
-            .unwrap_or(&crate::affected::UNKNOWN)
+            .unwrap_or(&UNKNOWN)
+    }
+
+    pub fn verdict(&self, attr: &str, code: &str) -> &Verdict {
+        &self.assessment(attr, code).verdict
+    }
+
+    /// Rate master by the CVEs that could affect it. If only channels
+    /// remain affected, rate the CVEs that still need a backport.
+    pub(crate) fn advisory_severity(&self, attr: &str, a: &Advisory) -> crate::severity::Worst {
+        let assessment = self.assessment(attr, &a.code);
+        crate::severity::worst(
+            self,
+            a.cves.iter().filter(|id| {
+                let v = assessment.for_cve(id);
+                if assessment.verdict.open() {
+                    v.open()
+                } else {
+                    !v.fixed()
+                }
+            }),
+        )
     }
 
     fn assess_key(&self, index: &crate::area::Index, ch: &crate::channels::Channels) -> String {
@@ -237,7 +287,7 @@ impl Health {
 
     pub fn assess(&mut self, index: &crate::area::Index, ch: &crate::channels::Channels) {
         let key = self.assess_key(index, ch);
-        let mut out: HashMap<String, HashMap<String, crate::affected::Verdict>> = HashMap::new();
+        let mut out: HashMap<String, HashMap<String, Assessment>> = HashMap::new();
         for (attr, list) in &self.advisories {
             let Some(p) = index.pkgs.get(attr) else {
                 continue;
@@ -249,10 +299,21 @@ impl Health {
                 .collect();
             let m = out.entry(attr.clone()).or_default();
             for a in list {
-                m.insert(
-                    a.code.clone(),
-                    crate::affected::judge(&a.ranges, &a.title, attr, &p.version, &channels),
-                );
+                let verdict = affected::judge(&a.ranges, &a.title, attr, &p.version, &channels);
+                let cves = a
+                    .cves
+                    .iter()
+                    .map(|id| {
+                        // A suggestion without an ID belongs only to the issue.
+                        let v = if a.ranges.iter().all(|r| r.cve.as_ref() == Some(id)) {
+                            verdict.clone()
+                        } else {
+                            affected::judge(a.ranges_for(id), &a.title, attr, &p.version, &channels)
+                        };
+                        (id.clone(), v)
+                    })
+                    .collect();
+                m.insert(a.code.clone(), Assessment { verdict, cves });
             }
         }
         self.verdicts = out;
@@ -1166,6 +1227,10 @@ mod tests {
         );
         assert_eq!(
             detail["advisories"][0]["verdict"]["status"],
+            "unknown_range"
+        );
+        assert_eq!(
+            detail["advisories"][0]["cve_verdicts"]["CVE-2026-151077"]["status"],
             "unknown_range"
         );
         assert_eq!(detail["flags"]["risk"], 5);

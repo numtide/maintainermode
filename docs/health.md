@@ -17,7 +17,7 @@ merged in the synced window.
   open. Each open advisory also shows its [verdict](#affected-versions):
   "affects" the master version, "range unknown", fixed in master while a
   channel still has an affected version, or "fixed in X · the tracker issue
-  #N can be closed". Each advisory shows the worst severity of its CVEs (CVSS), whether
+  #N can be closed". Each advisory shows the worst severity of its applicable CVEs (CVSS), whether
   CISA saw an exploit, and its [EPSS](https://www.first.org/epss/) score: the
   chance of exploitation in the next 30 days. A package from PyPI,
   crates.io or npm also shows the [OSV](https://osv.dev) advisories for the
@@ -263,6 +263,11 @@ counts as open.
     tracker issue can be closed. With no channel read yet, master decides
     alone;
   - **range unknown**: the data does not tell.
+- **Severity.** Each CVE gets its own verdict. If master could be affected,
+  only CVEs that affect master or have an unknown range contribute to CVSS,
+  EPSS and exploitation labels and points. If only channels are affected,
+  the remaining CVEs determine the backport score. An advisory counts once
+  even when several CVEs affect the package.
 - **Counts.** "With open advisories" on `/state` and in
   the lists counts only advisories that affect master or have an unknown
   range. `/state` also says how many packages have only advisories fixed in
@@ -270,9 +275,11 @@ counts as open.
   close". `GET /api/v1/metrics` gives the list under
   `packages.tracker_issues_to_close`, with the attribute, the advisory, the
   issue, the fix and the master version. `GET /api/v1/packages/<name>` gives
-  each advisory its `verdict`. Maintainer Mode never writes to GitHub: a
+  each advisory its `verdict` and a `cve_verdicts` map keyed by CVE ID.
+  Maintainer Mode never writes to GitHub: a
   person closes the issue.
-- **Needs you.** A machine report keeps the version of each package when the
+- **Needs you.** Each CVE is checked against the reported version before
+  its severity can trigger an alert. A machine report keeps the version of each package when the
   client sends one. The client sends a version only when nixpkgs has that
   exact version. When the ranges tell, that version decides: an affected
   version makes an item, a version that is not affected makes none. Without

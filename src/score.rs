@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::affected::Verdict;
 use crate::area::Package;
 use crate::health::{Advisory, Health};
-use crate::severity::{self, Band, Worst};
+use crate::severity::{Band, Worst};
 
 const ADVISORY_CAP: u32 = 60;
 const HYGIENE_CAP: u32 = 3;
@@ -69,6 +69,7 @@ fn major(v: &str) -> &str {
 
 /// The facts a score reads, gathered by the caller.
 pub struct Input<'a> {
+    pub attr: &'a str,
     pub package: &'a Package,
     /// The open tracker advisories with their verdicts.
     pub advisories: &'a [(&'a Advisory, &'a Verdict)],
@@ -104,7 +105,7 @@ pub fn score(h: &Health, i: &Input) -> Score {
         .advisories
         .iter()
         .filter(|(_, v)| !v.fixed())
-        .map(|(a, v)| (*a, *v, severity::worst(h, &a.cves)))
+        .map(|(a, v)| (*a, *v, h.advisory_severity(i.attr, a)))
         .collect();
     let group = |keep: fn(&Verdict) -> bool| -> (usize, u32) {
         live.iter()
@@ -270,6 +271,7 @@ mod tests {
         let s = score(
             &h,
             &Input {
+                attr: "x",
                 package: &p,
                 advisories: &[(&a, &Verdict::Affects)],
                 osv: &[Worst::default()],
@@ -308,6 +310,7 @@ mod tests {
         score(
             &h,
             &Input {
+                attr: "unbound",
                 package: &p,
                 advisories: &[(&a, &v)],
                 osv: &[],
@@ -363,6 +366,7 @@ mod tests {
         let s = score(
             &Health::default(),
             &Input {
+                attr: "x",
                 package: &p,
                 advisories: &[],
                 osv: &[],

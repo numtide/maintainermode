@@ -1303,9 +1303,11 @@ fn people_block(c: &Ctx) -> Html {
 }
 
 /// A tracker advisory on a package, with what nixpkgs already fixes.
-fn advisory_ref(c: &Ctx, attr: &str, a: &crate::health::Advisory) -> Html {
+fn advisory_ref(c: &Ctx, attr: &str, a: &crate::health::Advisory, cve: Option<&str>) -> Html {
     use crate::affected::Verdict;
-    let status = match c.health.verdict(attr, &a.code) {
+    let assessment = c.health.assessment(attr, &a.code);
+    let verdict = cve.map_or(&assessment.verdict, |id| assessment.for_cve(id));
+    let status = match verdict {
         Verdict::Affects => Html::new(),
         Verdict::Unknown => " <span class=\"color-fg-muted f6\">range unknown</span>".into(),
         Verdict::Behind { channels, .. } => html!(
@@ -1316,6 +1318,10 @@ fn advisory_ref(c: &Ctx, attr: &str, a: &crate::health::Advisory) -> Html {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        Verdict::Fixed { .. } if !assessment.verdict.fixed() => {
+            " <span class=\"color-fg-muted f6\">this CVE is fixed, other matches remain</span>"
+                .into()
+        }
         Verdict::Fixed { fixed_in } => html!(
             " <span class=\"color-fg-success f6\">{}, the tracker issue can be closed</span>",
             fixed_in.as_deref().map_or_else(
@@ -1381,7 +1387,7 @@ fn security_block(c: &Ctx) -> Html {
         let adv = tracked
             .iter()
             .find(|(_, a)| a.cves.iter().any(|x| x.eq_ignore_ascii_case(id)))
-            .map(|(attr, a)| html!(" · {}", advisory_ref(c, attr, a)))
+            .map(|(attr, a)| html!(" · {}", advisory_ref(c, attr, a, Some(id))))
             .unwrap_or_default();
         fixes.push(html!(
             "<a href=\"https://nvd.nist.gov/vuln/detail/{0}\">{0}</a>{band}{adv}",
@@ -1405,7 +1411,7 @@ fn security_block(c: &Ctx) -> Html {
             .partition(|(attr, a)| c.health.verdict(attr, &a.code).fixed());
         let refs = |l: Vec<&(&str, &crate::health::Advisory)>| {
             l.into_iter()
-                .map(|(attr, a)| advisory_ref(c, attr, a))
+                .map(|(attr, a)| advisory_ref(c, attr, a, None))
                 .collect()
         };
         (refs(f), refs(o))
@@ -1979,6 +1985,16 @@ mod tests {
         let html = security_block(&c);
         assert!(html.contains("Already fixed"), "{html}");
         assert!(!html.contains("Not named"), "{html}");
+
+        let (_, mixed, _, _) = crate::catalog::tests::mixed_advisory("1.26.1");
+        c.health = &mixed;
+        c.body = Some(body);
+        let html = security_block(&c);
+        assert!(
+            html.contains("this CVE is fixed, other matches remain"),
+            "{html}"
+        );
+        assert!(!html.contains("can be closed"), "{html}");
     }
 
     #[test]

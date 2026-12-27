@@ -393,6 +393,7 @@ fn score_of(s: &Snapshot, index: &Index, h: &Health, attr: &str) -> Option<Score
     Some(score::score(
         h,
         &score::Input {
+            attr,
             package: p,
             advisories: &advisories,
             osv: &osv,
@@ -1964,6 +1965,90 @@ pub(crate) mod tests {
         };
         h.assess(&i, &ch);
         (i, h, s, ch)
+    }
+
+    /// Master has the critical fix, but a low severity CVE still affects it.
+    pub(crate) fn mixed_advisory(stable: &str) -> (Index, Health, Snapshot, Channels) {
+        let (i, mut h, s, ch) = unbound(stable);
+        let critical = h.cves.get_mut("CVE-2026-26001").unwrap();
+        critical.epss = Some(0.9);
+        critical.exploitation = Some("active".into());
+        h.cves.insert(
+            "CVE-2026-26002".into(),
+            severity::Cve {
+                band: Some(severity::Band::Low),
+                ..Default::default()
+            },
+        );
+        let a = &mut h.advisories.get_mut("unbound").unwrap()[0];
+        a.title = "unbound: two flaws".into();
+        a.ranges[0].constraints = vec![("affected".into(), "<1.26.1".into())];
+        a.cves.push("CVE-2026-26002".into());
+        a.ranges.push(crate::affected::Ranges {
+            cve: Some("CVE-2026-26002".into()),
+            constraints: vec![("affected".into(), "<1.27".into())],
+        });
+        h.assess(&i, &ch);
+        (i, h, s, ch)
+    }
+
+    #[test]
+    fn a_fixed_cve_cannot_raise_the_risk_of_another_cve_in_the_same_issue() {
+        for stable in ["1.26.1", "1.25.0"] {
+            let (i, h, s, ch) = mixed_advisory(stable);
+            let t = Traits::of(&s, &i, &h, "unbound").unwrap();
+            assert_eq!(t.advisories, 1);
+            assert_eq!(t.risk, 3);
+            assert_eq!(t.band, Some(Some(severity::Band::Low)));
+            let html = advisories_html(
+                &h,
+                &judged(&h, &s, "unbound"),
+                &[],
+                &[],
+                &ch.backport("unbound", "1.26.1"),
+                "unbound",
+                "1.26.1",
+            );
+            assert!(html.contains("CVE-2026-26001 (fixed"));
+            assert!(html.contains("CVE-2026-26002"));
+            assert!(!html.contains("critical") && !html.contains("EPSS"));
+            assert!(!html.contains("exploited") && !html.contains("can be closed"));
+        }
+    }
+
+    #[test]
+    fn a_cve_uses_every_range_with_its_id_and_no_others() {
+        use crate::affected::Verdict;
+        let (i, mut h, _, ch) = mixed_advisory("1.26.1");
+        let a = &mut h.advisories.get_mut("unbound").unwrap()[0];
+        a.cves.truncate(1);
+        a.ranges[1].cve = None;
+        h.assess(&i, &ch);
+        let assessment = h.assessment("unbound", "NIXPKGS-2026-2615");
+        assert_eq!(assessment.verdict, Verdict::Affects);
+        assert!(assessment.for_cve("CVE-2026-26001").fixed());
+
+        let a = &mut h.advisories.get_mut("unbound").unwrap()[0];
+        a.ranges[1].cve = Some(a.cves[0].clone());
+        h.assess(&i, &ch);
+        let assessment = h.assessment("unbound", "NIXPKGS-2026-2615");
+        assert_eq!(assessment.for_cve("CVE-2026-26001"), &Verdict::Affects);
+    }
+
+    #[test]
+    fn unknown_and_channel_only_cves_keep_their_own_severity() {
+        let (i, mut h, s, ch) = mixed_advisory("1.25.0");
+        let risk = |h: &Health| Flags::of(&s, &i, h, &Subject::Pkg("unbound".into())).risk();
+        h.advisories.get_mut("unbound").unwrap()[0].ranges[0]
+            .constraints
+            .clear();
+        h.assess(&i, &ch);
+        assert_eq!(risk(&h), 70); // critical, exploited and high EPSS
+        let a = &mut h.advisories.get_mut("unbound").unwrap()[0];
+        a.ranges[0].constraints = vec![("affected".into(), "<1.24".into())];
+        a.ranges[1].constraints = vec![("affected".into(), "<1.26".into())];
+        h.assess(&i, &ch);
+        assert_eq!(risk(&h), 2); // only the low CVE remains on stable
     }
 
     #[test]
