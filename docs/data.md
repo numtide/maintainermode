@@ -110,7 +110,11 @@ its known limits.
 
 - **Health** comes from two daily bulk reads, kept in the database:
   repology's list of projects outdated in `nix_unstable`, at one request a
-  second, and every issue of the security tracker. Hydra is asked per page
+  second, and every issue of the security tracker. A tracker sweep replaces
+  the previous one only after the last page, when the number of distinct
+  issues agrees with the total on every page. An interrupted or inconsistent
+  sweep leaves the previous data and timestamp in place for a retry on the
+  next pass. Hydra is asked per page
   view and the answer is kept an hour. The
   [build watch](health.md#the-build-watch) has its own task: a feed of
   finished builds every 5 minutes, and a sweep of at most 10 jobs a minute.

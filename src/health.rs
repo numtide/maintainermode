@@ -4,11 +4,11 @@
 //! and the last build on Hydra. The bulk sweeps keep a day; Hydra is asked
 //! by the script of a page, within a limit, and cached.
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -619,8 +619,29 @@ fn field(v: &Value, key: &str) -> Value {
     }
 }
 
+/// A triager's decision on a suggestion, independent of branch versions.
+#[derive(Debug, PartialEq, Eq)]
+enum PackageStatus {
+    Active,
+    Ignored,
+    Unknown,
+}
+
+impl PackageStatus {
+    fn of(entry: &Value) -> Self {
+        match entry["status"].as_str() {
+            Some("active") => Self::Active,
+            Some("ignored") => Self::Ignored,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// The ranges one suggestion gives each of its attributes.
-fn suggestion_ranges(s: &Value) -> Vec<(String, crate::affected::Ranges)> {
+fn suggestion_ranges(
+    s: &Value,
+    unknown: &mut usize,
+) -> Result<Vec<(String, crate::affected::Ranges)>> {
     let products = field(s, "affected_products");
     let products: Vec<&Value> = products.as_array().into_iter().flatten().collect();
     let names: Vec<&str> = products
@@ -629,13 +650,18 @@ fn suggestion_ranges(s: &Value) -> Vec<(String, crate::affected::Ranges)> {
         .collect();
     let packages = field(s, "packages");
     let cve = s["cve_id"].as_str().map(String::from);
-    packages
+    Ok(packages
         .as_object()
-        .into_iter()
-        .flatten()
-        // Only an explicit ignore rules out a match. Older responses can
-        // lack a status, and a branch's version status is a separate field.
-        .filter(|(_, entry)| entry["status"] != "ignored")
+        .context("missing or malformed suggestion packages")?
+        .iter()
+        .filter(|(_, entry)| match PackageStatus::of(entry) {
+            PackageStatus::Active => true,
+            PackageStatus::Ignored => false,
+            PackageStatus::Unknown => {
+                *unknown += 1;
+                true
+            }
+        })
         .map(|(attr, _)| {
             let constraints = crate::affected::products_for(attr, &names)
                 .into_iter()
@@ -651,21 +677,38 @@ fn suggestion_ranges(s: &Value) -> Vec<(String, crate::affected::Ranges)> {
                 },
             )
         })
-        .collect()
+        .collect())
 }
 
-/// One page of tracker issues into advisories by attribute.
-pub fn read_page(page: &Value, out: &mut BTreeMap<String, Vec<Advisory>>) {
-    for issue in page["results"].as_array().into_iter().flatten() {
-        let Some(code) = issue["code"].as_str() else {
-            continue;
-        };
+/// Issues with no active packages still count towards a complete sweep.
+#[derive(Default)]
+struct TrackerSweep {
+    codes: HashSet<String>,
+    advisories: BTreeMap<String, Vec<Advisory>>,
+    unknown: usize,
+}
+
+fn read_page(page: &Value, out: &mut TrackerSweep) -> Result<()> {
+    for issue in page["results"]
+        .as_array()
+        .context("missing tracker results")?
+    {
+        let code = issue["code"]
+            .as_str()
+            .context("missing tracker issue code")?;
+        ensure!(
+            out.codes.insert(code.to_string()),
+            "duplicate tracker issue {code}"
+        );
         let number = issue["github_issue"]["number"]
             .as_u64()
             .or_else(|| issue["github_issue_url"].as_str().and_then(issue_number));
         let mut by_attr: BTreeMap<String, Vec<crate::affected::Ranges>> = BTreeMap::new();
-        for s in issue["suggestions"].as_array().into_iter().flatten() {
-            for (attr, r) in suggestion_ranges(s) {
+        for s in issue["suggestions"]
+            .as_array()
+            .context("missing tracker suggestions")?
+        {
+            for (attr, r) in suggestion_ranges(s, &mut out.unknown)? {
                 by_attr.entry(attr).or_default().push(r);
             }
         }
@@ -673,7 +716,7 @@ pub fn read_page(page: &Value, out: &mut BTreeMap<String, Vec<Advisory>>) {
             let mut cves: Vec<String> = ranges.iter().filter_map(|r| r.cve.clone()).collect();
             cves.sort();
             cves.dedup();
-            out.entry(attr).or_default().push(Advisory {
+            out.advisories.entry(attr).or_default().push(Advisory {
                 code: code.to_string(),
                 cves,
                 title: issue["title"].as_str().unwrap_or(code).to_string(),
@@ -682,42 +725,59 @@ pub fn read_page(page: &Value, out: &mut BTreeMap<String, Vec<Advisory>>) {
             });
         }
     }
+    Ok(())
 }
 
-/// Every tracker issue with its suggestions; each names the attributes it
-/// affects.
+/// A partial sweep would drop older advisories until tomorrow. Leave the
+/// last complete sweep in place and retry on the next health pass instead.
 pub async fn tracker() -> Result<BTreeMap<String, Vec<Advisory>>> {
     let http = http(Duration::from_secs(60));
-    let mut out: BTreeMap<String, Vec<Advisory>> = BTreeMap::new();
+    tracker_pages(TRACKER_PAGES, TRACKER_PAUSE, |url| {
+        let request = http.get(url);
+        async move { Ok(request.send().await?.error_for_status()?.json().await?) }
+    })
+    .await
+}
+
+async fn tracker_pages<F: std::future::Future<Output = Result<Value>>>(
+    limit: usize,
+    pause: Duration,
+    mut fetch: impl FnMut(String) -> F,
+) -> Result<BTreeMap<String, Vec<Advisory>>> {
+    let mut out = TrackerSweep::default();
     let mut url = format!("{TRACKER}?expand=suggestions&page_size=100");
-    for n in 0..TRACKER_PAGES {
-        let fetched = async {
-            anyhow::Ok(
-                http.get(&url)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json::<Value>()
-                    .await?,
-            )
-        };
-        // the newest issues come first, so a throttled sweep keeps what it read
-        let page = match fetched.await {
-            Ok(p) => p,
-            Err(e) if n > 0 => {
-                tracing::warn!("security tracker stopped at page {n}: {e:#}");
-                break;
+    let mut expected = None;
+    for n in 1..=limit {
+        if n > 1 {
+            tokio::time::sleep(pause).await;
+        }
+        let page = fetch(url)
+            .await
+            .with_context(|| format!("tracker page {n}"))?;
+        let count = page["count"].as_u64().context("missing tracker count")?;
+        ensure!(
+            *expected.get_or_insert(count) == count,
+            "tracker count changed during sweep"
+        );
+        read_page(&page, &mut out)?;
+        let seen = out.codes.len() as u64;
+        match page.get("next") {
+            Some(Value::String(next)) if !next.is_empty() && seen < count => {
+                url = next.replacen("http://", "https://", 1);
             }
-            Err(e) => return Err(e),
-        };
-        read_page(&page, &mut out);
-        tokio::time::sleep(TRACKER_PAUSE).await;
-        match page["next"].as_str() {
-            Some(next) => url = next.replacen("http://", "https://", 1),
-            None => break,
+            Some(Value::Null) if seen == count => {
+                if out.unknown > 0 {
+                    tracing::warn!(
+                        matches = out.unknown,
+                        "kept tracker matches with missing or unknown package status"
+                    );
+                }
+                return Ok(out.advisories);
+            }
+            _ => anyhow::bail!("inconsistent tracker pagination at {seen} of {count} issues"),
         }
     }
-    Ok(out)
+    anyhow::bail!("tracker exceeded {limit} pages")
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1010,6 +1070,57 @@ mod tests {
         assert_eq!(issue_number("https://example.org/1"), None);
     }
 
+    #[test]
+    fn only_a_package_status_decides_whether_a_match_is_ignored() {
+        use serde_json::json;
+        assert_eq!(
+            PackageStatus::of(&json!({"status":"active","added":true})),
+            PackageStatus::Active
+        );
+        assert_eq!(
+            PackageStatus::of(&json!({"status":"ignored"})),
+            PackageStatus::Ignored
+        );
+        for entry in [
+            json!({"package":{"status":"ignored"}}),
+            json!({"status":"new"}),
+            json!({"status":null}),
+        ] {
+            assert_eq!(PackageStatus::of(&entry), PackageStatus::Unknown);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_complete_tracker_sweep_replaces_the_cache() {
+        use serde_json::json;
+        let first = json!({"count":2, "next":"https://example.org/2", "results":[{
+            "code":"A", "suggestions":[{"packages":{"a":{"status":"active"}}}]
+        }]});
+        let last = json!({"count":2, "next":null, "results":[{
+            "code":"B", "suggestions":[{"packages":{"b":{"status":"ignored"}}}]
+        }]});
+        let fetch = async |limit, second: Result<Value>| {
+            let mut pages = [Ok(first.clone()), second].into_iter();
+            tracker_pages(limit, Duration::ZERO, |_| {
+                std::future::ready(pages.next().unwrap())
+            })
+            .await
+        };
+        let complete = fetch(2, Ok(last.clone())).await.unwrap();
+        assert_eq!(complete.keys().collect::<Vec<_>>(), ["a"]);
+        assert!(fetch(1, Ok(last)).await.is_err());
+        assert!(fetch(2, Err(anyhow::anyhow!("throttled"))).await.is_err());
+        for bad in [
+            json!({"count":2, "next":null, "results":[]}),
+            json!({"count":1, "next":null, "results":[]}),
+            json!({"count":2, "next":null, "results":first["results"]}),
+            json!({"count":2, "next":null, "results":[{"code":"B","suggestions":[3]}]}),
+            json!({"count":2, "next":null}),
+        ] {
+            assert!(fetch(2, Ok(bad)).await.is_err());
+        }
+    }
+
     #[tokio::test]
     async fn a_tracker_refresh_drops_ignored_matches_even_from_the_cache_and_inbox() {
         let app = crate::sets::tests::app(&["perlPackages.Clone", "rclone-ui"]);
@@ -1037,9 +1148,9 @@ mod tests {
         let issue: Value =
             serde_json::from_str(include_str!("testdata/NIXPKGS-2026-3980.json")).unwrap();
         let read = |issue: Value| {
-            let mut out = BTreeMap::new();
-            read_page(&serde_json::json!({"results": [issue]}), &mut out);
-            out
+            let mut out = TrackerSweep::default();
+            read_page(&serde_json::json!({"results": [issue]}), &mut out).unwrap();
+            out.advisories
         };
         // Before triage, a match without a usable range still counts.
         let mut earlier = issue.clone();
@@ -1111,8 +1222,10 @@ mod tests {
                 }
             ]
         }]});
-        let mut out = BTreeMap::new();
-        read_page(&page, &mut out);
+        let mut sweep = TrackerSweep::default();
+        read_page(&page, &mut sweep).unwrap();
+        assert_eq!(sweep.unknown, 3);
+        let out = sweep.advisories;
         let cups = &out["cups"][0];
         assert_eq!(cups.cves, ["CVE-2026-1", "CVE-2026-2"]);
         assert_eq!(cups.issue, Some(574783));
