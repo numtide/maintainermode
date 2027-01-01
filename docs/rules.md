@@ -253,9 +253,15 @@ sum of:
    calculated lists count, because the evaluator reads them.
 2. **`ci/OWNERS`**: the file that the "Check / owners" job reads. The site
    ignores team lines, because team membership is not public.
-3. **What you changed**: the directories of the files in your merged pull
-   requests of the last year. The site reads them with your own token when
-   you sign in.
+3. **What you changed**: the packages and files in your merged pull requests
+   of the last year. A file under `pkgs/by-name` counts for its package. In
+   `pkgs`, `nixos/modules` and `nixos/tests`, a `default.nix` or
+   `package.nix` counts for its directory. Any other file counts for itself
+   only, so a change of `pkgs/README.md` does not give you all of `pkgs`.
+   Files where everybody adds a line do not count: `pkgs/top-level`,
+   `maintainer-list.nix`, `module-list.nix`, `all-tests.nix`, the release
+   notes and `redirects.json` of the manuals. The site reads them with your
+   own token when you sign in, and then once a day.
 
 You can also add **tags** in `/me/settings`: path prefixes such as
 `pkgs/development/python-modules`, for new parts of nixpkgs that you want to
