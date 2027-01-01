@@ -443,8 +443,9 @@ are not qualifiers. A `-` leaves out. The words:
   same as `is:vulnerable`), `newer` (the same as `is:outdated`).
 - `in:SET`: the package set, as `python3Packages` (any `python3NNPackages`)
   or `top-level`; `by:LOGIN`: a maintainer; `-maintainer:LOGIN`: one left
-  out; `team:NAME`, `-team:NAME`, `team:none`; `sort:az` (the default is
-  `sort:pressing`, the highest risk first); `order:reverse`.
+  out; `maintainer:none`: the same as `-has:maintainer`; `team:NAME`,
+  `-team:NAME`, `team:none`; `sort:az` (the default is `sort:pressing`, the
+  highest risk first); `order:reverse`.
 - `problems`: the words the site does not know, each with `token`,
   `message` and, when a known word is close, `suggestion`. The rest of the
   query still applies. The nixkeeper words this site has no data for
