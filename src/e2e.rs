@@ -477,6 +477,17 @@ async fn forms_change_what_the_pages_show() {
     assert_eq!(a.location.as_deref(), Some("/packages?filter=watch"));
     assert!(app.store.watched("alice").unwrap().is_empty());
 
+    let a = site
+        .post(
+            "/me/inbox/view",
+            SID,
+            &[("show", "unread"), ("back", "/inbox?kind=pr")],
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::SEE_OTHER);
+    assert_eq!(a.location.as_deref(), Some("/inbox?kind=pr"));
+    private(&a, "inbox/view");
+
     let a = site.post("/me/inbox/read", SID, &[]).await;
     assert_eq!(a.status, StatusCode::SEE_OTHER);
     private(&a, "inbox/read");

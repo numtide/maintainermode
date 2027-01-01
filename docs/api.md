@@ -68,9 +68,11 @@ curl -H "Authorization: Bearer $MAINTAINER_MODE_API_TOKEN" 'https://<host>/api/v
 - **`/api/v1/sets`**: each of your sets, private and public, with their
   packages and their output labels (see
   [`GET /api/v1/sets`](#get-apiv1sets)).
-- **`/api/v1/inbox`**: the events of `/inbox`, the newest first. `kind` is
+- **`/api/v1/inbox`**: the events of `/inbox`. `kind` is
   `mine`, `pr`, `issue`, `advisory`, `release` or `build`. `sub` keeps one subject,
-  such as `pkg:hello`. Each event has `unread`. The answer also has `unread`
+  such as `pkg:hello`. `show` is `all` (the default) or `unread`. `sort` is
+  `newest` (the default) or `oldest`. The choices that you made on the page
+  do not change the answer. Each event has `unread`. The answer also has `unread`
   (the count in the header) and `subjects`. A read marks nothing read.
 - **`/api/v1/progress`**: the data of `/me/progress`: `reviews_week`,
   `reviews_month`, `goal`, `counterparties`, `listed`, `listed_until`,

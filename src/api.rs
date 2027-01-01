@@ -235,13 +235,23 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[
     },
     Endpoint {
         path: "/api/v1/inbox",
-        about: "Your inbox, the newest first: the events of what you watch, of the packages of your sets and of your own pull requests, with the unread count. Reading it marks nothing read.",
+        about: "Your inbox: the events of what you watch, of the packages of your sets and of your own pull requests, with the unread count. Reading it marks nothing read.",
         params: &[
             opt("kind", Type::OneOf(&KINDS), "keep the events of one kind"),
             opt(
                 "sub",
                 Type::Text,
                 "keep the events of one subject, like pkg:hello",
+            ),
+            opt(
+                "show",
+                Type::OneOf(&crate::notify::SHOWS),
+                "all by default; unread leaves out the read events",
+            ),
+            opt(
+                "sort",
+                Type::OneOf(&crate::notify::SORTS),
+                "newest first by default",
             ),
             LIMIT_P,
             CURSOR_P,
@@ -612,7 +622,10 @@ pub(crate) const PAGES: &[(&str, Cover<&[&str]>)] = &[
     ("/u/:login?tab=maintains", By(&["/api/v1/people/:login"])),
     ("/u/:login?tab=flakes", By(&["/api/v1/people/:login"])),
     ("/pr/:number", By(&["/api/v1/prs/:number", "/api/v1/needs"])),
-    ("/inbox", By(&["/api/v1/inbox"])),
+    (
+        "/inbox",
+        By(&["/api/v1/inbox", "/api/v1/inbox?show=unread&sort=oldest"]),
+    ),
     ("/inbox?sub=", By(&["/api/v1/inbox?sub=<key>"])),
     ("/inbox?kind=mine", By(&["/api/v1/inbox?kind=mine"])),
     ("/inbox?kind=pr", By(&["/api/v1/inbox?kind=pr"])),
@@ -850,6 +863,7 @@ pub(crate) struct Args {
     pub q: Option<String>,
     pub kind: Option<String>,
     pub sub: Option<String>,
+    pub show: Option<String>,
     pub name: Option<String>,
     pub file: Option<String>,
     pub path: Option<String>,
@@ -1004,6 +1018,7 @@ pub(crate) async fn answer(
             me,
             Args::text(&a.kind),
             Args::text(&a.sub),
+            crate::notify::View::of(Args::text(&a.show), Args::text(&a.sort)),
             a.limit,
             a.cursor.as_deref(),
         )
