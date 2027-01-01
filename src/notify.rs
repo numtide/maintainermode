@@ -20,9 +20,16 @@ use crate::web::{App, Shared, ago, icon, octicon};
 
 pub(crate) const INBOX: &str = "/inbox";
 const READ: &str = "/me/inbox/read";
+const VIEW: &str = "/me/inbox/view";
 /// The id of the form that "Mark selected read" and the checkboxes share.
 const SELECT: &str = "inbox-select";
 const READ_AT: &str = "inbox_read_at";
+const SHOW: &str = "inbox_show";
+const SORT: &str = "inbox_sort";
+/// The values of `show` and `sort`, on the site and in the API. The first
+/// is the default.
+pub(crate) const SHOWS: [&str; 2] = ["all", "unread"];
+pub(crate) const SORTS: [&str; 2] = ["newest", "oldest"];
 const KINDS: &str = "notify_kinds";
 const MINE_OFF: &str = "notify_mine_off";
 /// The kinds the form showed when the person saved; a kind added later
@@ -35,6 +42,7 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/inbox", get(inbox_page))
         .route(READ, post(mark_read))
+        .route(VIEW, post(save_view))
         .route("/me/notify", post(save_notify))
 }
 
@@ -236,6 +244,28 @@ fn inbox_href(sub: Option<&str>, kind: Option<Kind>) -> String {
     }
 }
 
+/// Which events the inbox lists, and in which order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct View {
+    unread_only: bool,
+    oldest_first: bool,
+}
+
+impl View {
+    pub(crate) fn of(show: Option<&str>, sort: Option<&str>) -> Self {
+        View {
+            unread_only: show == Some(SHOWS[1]),
+            oldest_first: sort == Some(SORTS[1]),
+        }
+    }
+
+    /// What the person chose last on the page.
+    fn stored(app: &App, login: &str) -> Self {
+        let get = |key| app.store.setting(login, key).ok().flatten();
+        View::of(get(SHOW).as_deref(), get(SORT).as_deref())
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct InboxQuery {
     pub(crate) sub: Option<String>,
@@ -259,6 +289,9 @@ pub(crate) struct Inbox<'a> {
     /// Counted with the kinds the person chose, as the header counts.
     unread: usize,
     any_unread: bool,
+    /// `view` leaves out read events of this filter.
+    hides_read: bool,
+    view: View,
     subjects: BTreeSet<&'a str>,
     kind: Option<Kind>,
     sub: Option<&'a str>,
@@ -271,23 +304,34 @@ impl<'a> Inbox<'a> {
         all: &'a [Event],
         kind: Option<Kind>,
         sub: Option<&'a str>,
+        view: View,
     ) -> Self {
         let read = Read::of(app, login);
+        let mut rows: Vec<InboxRow> = all
+            .iter()
+            .filter(|e| sub.is_none_or(|s| e.subject == s))
+            .filter(|e| kind.is_none_or(|k| Kind::of(&e.id) == k))
+            .map(|e| InboxRow {
+                id: &e.id,
+                kind: Kind::of(&e.id),
+                at: e.at,
+                title: &e.title,
+                url: &e.url,
+                subject: &e.subject,
+                unread: read.unread(e),
+            })
+            .collect();
+        let found = rows.len();
+        if view.unread_only {
+            rows.retain(|e| e.unread);
+        }
+        if view.oldest_first {
+            rows.reverse();
+        }
         Inbox {
-            rows: all
-                .iter()
-                .filter(|e| sub.is_none_or(|s| e.subject == s))
-                .filter(|e| kind.is_none_or(|k| Kind::of(&e.id) == k))
-                .map(|e| InboxRow {
-                    id: &e.id,
-                    kind: Kind::of(&e.id),
-                    at: e.at,
-                    title: &e.title,
-                    url: &e.url,
-                    subject: &e.subject,
-                    unread: read.unread(e),
-                })
-                .collect(),
+            hides_read: rows.len() < found,
+            rows,
+            view,
             unread: unread_count(all, &read, &kinds(app, login)),
             any_unread: all.iter().any(|e| read.unread(e)),
             subjects: all.iter().map(|e| e.subject.as_str()).collect(),
@@ -303,6 +347,7 @@ pub(crate) fn inbox_value(
     login: &str,
     kind: Option<&str>,
     sub: Option<&str>,
+    view: View,
     limit: Option<usize>,
     cursor: Option<&str>,
 ) -> Result<serde_json::Value, String> {
@@ -311,7 +356,7 @@ pub(crate) fn inbox_value(
         Some(k) => Some(Kind::parse(k).ok_or_else(|| format!("no kind {k}"))?),
     };
     let all = person_events(app, login);
-    let inbox = Inbox::new(app, login, &all, kind, sub.filter(|s| !s.is_empty()));
+    let inbox = Inbox::new(app, login, &all, kind, sub.filter(|s| !s.is_empty()), view);
     let mut out = crate::api::page(&inbox.rows, limit, cursor)?;
     out["login"] = serde_json::json!(login);
     out["unread"] = serde_json::json!(inbox.unread);
@@ -335,6 +380,7 @@ async fn inbox_page(
         &all,
         q.kind.as_deref().and_then(Kind::parse),
         q.sub.as_deref().filter(|s| !s.is_empty()),
+        View::stored(&app, &login),
     );
     app.inbox.set(&login, inbox.unread);
     inbox_view(&inbox).render(&app, Some(&login))
@@ -377,18 +423,36 @@ fn inbox_view(inbox: &Inbox) -> Page {
             })
             .unwrap_or_default();
         out.push(&html!(
-            "<form method=\"get\" action=\"{INBOX}\" class=\"d-flex gap-2 mb-3\">{hidden}\
+            "<div class=\"d-flex flex-wrap gap-2 mb-3\"><form method=\"get\" action=\"{INBOX}\" class=\"d-flex gap-2\">{hidden}\
              <select class=\"form-select\" name=\"sub\" aria-label=\"what you watch\"><option value=\"\">Everything you watch</option>"
         ));
         for s in &inbox.subjects {
             let sel = if sub == Some(*s) { " selected" } else { "" };
             out.push(&html!("<option value=\"{s}\"{sel}>{s}</option>"));
         }
-        out.push(&Html::from(
-            "</select><button class=\"btn btn-sm\" type=\"submit\">Filter</button></form>",
+        // each button names what it changes to
+        let (show, show_label) = if inbox.view.unread_only {
+            (SHOWS[0], "Show read")
+        } else {
+            (SHOWS[1], "Hide read")
+        };
+        let (sort, sort_label) = if inbox.view.oldest_first {
+            (SORTS[0], "Newest first")
+        } else {
+            (SORTS[1], "Oldest first")
+        };
+        out.push(&html!(
+            "</select><button class=\"btn btn-sm\" type=\"submit\">Filter</button></form>\
+             <form method=\"post\" action=\"{VIEW}\" class=\"d-flex gap-2\">{back}\
+             <button class=\"btn btn-sm\" type=\"submit\" name=\"show\" value=\"{show}\">{show_label}</button>\
+             <button class=\"btn btn-sm\" type=\"submit\" name=\"sort\" value=\"{sort}\">{sort_label}</button></form></div>"
         ));
     }
-    if inbox.rows.is_empty() {
+    if inbox.rows.is_empty() && inbox.hides_read {
+        out.push(&Html::from(
+            "<div class=\"blankslate\"><p>You read everything here. \"Show read\" lists it.</p></div>",
+        ));
+    } else if inbox.rows.is_empty() {
         out.push(&Html::from(
             "<div class=\"blankslate\"><p>Nothing here. <a href=\"/packages?filter=watch\">Watch</a> a package, a module or a directory, \
              or send the packages of <a href=\"/me/settings#upload\">your machines</a>.</p></div>",
@@ -454,10 +518,11 @@ fn inbox_view(inbox: &Inbox) -> Page {
     }
     Page::new(Section::Personal(Personal::Inbox), "Inbox")
         .icon(octicon!("inbox"))
-        .sub(
-            "What happened in the last 30 days to your pull requests, to what you watch and to your machines, newest first. \
+        .sub(html!(
+            "What happened in the last 30 days to your pull requests, to what you watch and to your machines, {} first. \
              Your Atom feed has the same events. Only you see this page.",
-        )
+            if inbox.view.oldest_first { SORTS[1] } else { SORTS[0] }
+        ))
         .subnav(tabs)
         .actions(actions)
         .body(out)
@@ -477,10 +542,7 @@ async fn mark_read(
     };
     let f = form.map(|Form(f)| f).unwrap_or_default();
     let field = |k: &str| f.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    let back = field("back")
-        .filter(|b| b.starts_with(INBOX) && crate::web::local_path(b))
-        .unwrap_or(INBOX)
-        .to_string();
+    let back = back_to(field("back"));
     let ids: Vec<String> = f
         .iter()
         .filter(|(n, v)| n == "id" && !v.is_empty())
@@ -501,7 +563,41 @@ async fn mark_read(
     if let Err(e) = done {
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
     }
-    Redirect::to(&back).into_response()
+    Redirect::to(back).into_response()
+}
+
+/// The inbox filter that a form came from.
+fn back_to(back: Option<&str>) -> &str {
+    back.filter(|b| b.starts_with(INBOX) && crate::web::local_path(b))
+        .unwrap_or(INBOX)
+}
+
+#[derive(Deserialize)]
+struct ViewForm {
+    show: Option<String>,
+    sort: Option<String>,
+    back: Option<String>,
+}
+
+/// `POST /me/inbox/view`: keeps the choice of the button that the person
+/// pushed. The other choice stays.
+async fn save_view(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Form(f): Form<ViewForm>,
+) -> Response {
+    let Some(login) = app.viewer(&headers) else {
+        return Redirect::to("/auth/login").into_response();
+    };
+    for (key, value, known) in [(SHOW, &f.show, SHOWS), (SORT, &f.sort, SORTS)] {
+        let Some(v) = value.as_deref().filter(|v| known.contains(v)) else {
+            continue;
+        };
+        if let Err(e) = app.store.set_setting(&login, key, v) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
+    }
+    Redirect::to(back_to(f.back.as_deref())).into_response()
 }
 
 /// The `#notifications` section of `/me/settings`.
@@ -766,6 +862,102 @@ pub(crate) mod tests {
         .await;
         assert_eq!(r.headers()[header::LOCATION], "/inbox");
         assert_eq!(app.store.read_ids("alice").unwrap().len(), 3);
+    }
+
+    /// Three events, the newest first; the one in the middle is read.
+    fn three(app: &App) -> Vec<Event> {
+        let now = Utc::now();
+        app.store
+            .mark_inbox_read("alice", &["issue-2-issue opened".into()], now)
+            .unwrap();
+        vec![
+            event("pr-3-merged", now - Duration::hours(1)),
+            event("issue-2-issue opened", now - Duration::hours(2)),
+            event("pr-1-merged", now - Duration::hours(3)),
+        ]
+    }
+
+    fn ids<'a>(inbox: &Inbox<'a>) -> Vec<&'a str> {
+        inbox.rows.iter().map(|e| e.id).collect()
+    }
+
+    #[tokio::test]
+    async fn the_inbox_hides_read_events_and_keeps_the_unread_count() {
+        let app = crate::sets::tests::app(&[]);
+        let all = three(&app);
+        let inbox = |kind, show| Inbox::new(&app, "alice", &all, kind, None, View::of(show, None));
+        assert_eq!(inbox(None, None).rows.len(), 3);
+        let i = inbox(None, Some("unread"));
+        assert_eq!(ids(&i), ["pr-3-merged", "pr-1-merged"]);
+        assert_eq!((i.unread, i.hides_read), (2, true));
+        // everything of this kind is read: the page says so, and does not
+        // tell the person to watch something
+        let i = inbox(Some(Kind::Issue), Some("unread"));
+        assert!(i.rows.is_empty());
+        assert_eq!((i.unread, i.hides_read), (2, true));
+        let r = inbox_view(&i).render(&app, Some("alice"));
+        let b = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8(b.to_vec()).unwrap();
+        assert!(html.contains("You read everything here") && !html.contains("Nothing here."));
+        assert!(html.contains("name=\"show\" value=\"all\">Show read</button>"));
+        assert!(html.contains("name=\"sort\" value=\"oldest\">Oldest first</button>"));
+    }
+
+    #[test]
+    fn the_inbox_shows_the_oldest_first() {
+        let app = crate::sets::tests::app(&[]);
+        let all = three(&app);
+        let inbox = |sort| Inbox::new(&app, "alice", &all, None, None, View::of(None, sort));
+        let newest = ["pr-3-merged", "issue-2-issue opened", "pr-1-merged"];
+        assert_eq!(ids(&inbox(None)), newest);
+        let mut oldest = newest;
+        oldest.reverse();
+        assert_eq!(ids(&inbox(Some("oldest"))), oldest);
+    }
+
+    #[tokio::test]
+    async fn the_choices_of_the_inbox_stay_and_each_changes_alone() {
+        let app = crate::sets::tests::app(&[]);
+        let h = signed_in(&app, "alice");
+        let save = async |h: &HeaderMap, show: Option<&str>, sort: Option<&str>, back: &str| {
+            let f = ViewForm {
+                show: show.map(String::from),
+                sort: sort.map(String::from),
+                back: Some(back.into()),
+            };
+            let r = save_view(State(app.clone()), h.clone(), Form(f)).await;
+            assert_eq!(r.status(), StatusCode::SEE_OTHER);
+            r.headers()[header::LOCATION].to_str().unwrap().to_string()
+        };
+        let stored = || View::stored(&app, "alice");
+        assert_eq!(stored(), View::default());
+        save(&HeaderMap::new(), Some("unread"), None, INBOX).await;
+        assert_eq!(stored(), View::default(), "only for a person who signed in");
+
+        let to = save(&h, Some("unread"), None, "/inbox?kind=pr").await;
+        assert_eq!(to, "/inbox?kind=pr");
+        assert_eq!(stored(), View::of(Some("unread"), None));
+        assert_eq!(save(&h, None, Some("oldest"), "/review").await, INBOX);
+        assert_eq!(stored(), View::of(Some("unread"), Some("oldest")));
+        let q = Query(InboxQuery {
+            sub: None,
+            kind: None,
+        });
+        let r = inbox_page(State(app.clone()), h.clone(), q).await;
+        let b = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&b).contains("your machines, oldest first."),
+            "the page with no word in its address uses the choice"
+        );
+        save(&h, Some("nope"), None, INBOX).await;
+        assert_eq!(stored(), View::of(Some("unread"), Some("oldest")));
+        save(&h, Some("all"), None, INBOX).await;
+        assert_eq!(stored(), View::of(None, Some("oldest")));
+        assert_eq!(View::stored(&app, "bob"), View::default());
     }
 
     #[tokio::test]

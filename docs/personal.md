@@ -422,11 +422,19 @@ Your menu links to the page.
 
 **The inbox.** `/inbox` shows the events of your Atom feed: what
 happened in the last 30 days to your own pull requests, to what you watch
-and to your package set. The newest event comes first. A pull request that
-touches more than one thing you watch gives one event, not one for each
-thing. Filter the list by
+and to your package set. The newest event comes first, until you change
+the order. A pull request that touches more than one thing you watch gives
+one event, not one for each thing. Filter the list by
 kind (your pull requests, pull request, issue, advisory, release, Hydra
 build) or by subscription. Only you see your inbox.
+
+**Hide read, oldest first.** Two buttons next to the filter change the list.
+"Hide read" leaves out the events that you read, and "Show read" brings
+them back. "Oldest first" and "Newest first" change the order. The server
+keeps both choices for your login, so they stay for each filter, each visit
+and each device. They do not change the unread count or your feed. The
+inbox holds your newest 200 events: "Oldest first" starts at the oldest of
+these.
 
 **Mark read.** Each unread event has a "Mark read" button and a checkbox.
 Check some events, or "Select all unread" above the list, and "Mark
