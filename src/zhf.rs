@@ -19,7 +19,7 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration as StdDuration;
 
@@ -407,6 +407,14 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn eval_of(&self, source: &Source) -> Option<&Eval> {
         self.evals.iter().find(|e| e.jobset == source.key())
+    }
+
+    /// The systems with a build that did not pass, by name.
+    pub fn systems(&self) -> BTreeSet<&str> {
+        self.evals
+            .iter()
+            .flat_map(|e| e.counts.by_system.keys().map(String::as_str))
+            .collect()
     }
 
     /// The failing builds now, over every source.
@@ -920,12 +928,23 @@ pub(crate) fn list(app: &App, tab: &str, login: Option<&str>, q: &str) -> Vec<It
 }
 
 /// One direct failure at random, a package with no maintainer when there
-/// is one, so two people who push the button do not pick the same.
-pub(crate) fn pick(app: &App, seed: u64) -> Option<Item> {
+/// is one, so two people who push the button do not pick the same. With a
+/// `system`, the build on that system failed itself.
+pub(crate) fn pick(app: &App, seed: u64, system: Option<&str>) -> Option<Item> {
     let snap = app.hydra.zhf.snapshot();
     let index = app.index.read().unwrap();
     let all = items(&snap, &index, &app.hydra.builds);
-    let direct: Vec<&Item> = all.iter().filter(|i| i.failed && i.indexed).collect();
+    let on_system = |i: &Item| {
+        system.is_none_or(|s| {
+            i.builds
+                .iter()
+                .any(|b| b.system == s && b.why == Why::Failed)
+        })
+    };
+    let direct: Vec<&Item> = all
+        .iter()
+        .filter(|i| i.failed && i.indexed && on_system(i))
+        .collect();
     let unowned: Vec<&Item> = direct.iter().copied().filter(|i| i.unowned()).collect();
     let pool = if unowned.is_empty() {
         &direct
@@ -957,6 +976,7 @@ pub(crate) fn value(
     q: &str,
     limit: Option<usize>,
     cursor: Option<&str>,
+    system: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let snap = app.hydra.zhf.snapshot();
     let start = snap.start();
@@ -978,7 +998,7 @@ pub(crate) fn value(
         "tab": tab,
     });
     if tab == "pick" {
-        v["pick"] = pick(app, Utc::now().timestamp() as u64)
+        v["pick"] = pick(app, Utc::now().timestamp() as u64, system)
             .map(|i| item_json(&i))
             .unwrap_or_default();
     } else {
@@ -1001,6 +1021,7 @@ struct ZhfQuery {
     q: Option<String>,
     after: Option<String>,
     seed: Option<u64>,
+    system: Option<String>,
 }
 
 fn tabs(current: &str, login: Option<&str>, counts: &BTreeMap<&str, usize>) -> Vec<Tab> {
@@ -1014,6 +1035,29 @@ fn tabs(current: &str, login: Option<&str>, counts: &BTreeMap<&str, usize>) -> V
             }
         })
         .collect()
+}
+
+/// The choice of the system for "Pick one".
+fn system_links(systems: &BTreeSet<&str>, current: Option<&str>) -> Html {
+    let link = |system: Option<&str>| {
+        let query = system
+            .map(|s| format!("&system={}", crate::github::urlencode(s)))
+            .unwrap_or_default();
+        let (class, aria) = if system == current {
+            ("text-bold", Html::from(" aria-current=\"true\""))
+        } else {
+            ("", Html::new())
+        };
+        html!(
+            "<a class=\"{class}\" href=\"{PATH}?tab=pick{query}\"{aria}>{}</a>",
+            system.unwrap_or("any")
+        )
+    };
+    let links = crate::html::join(
+        std::iter::once(link(None)).chain(systems.iter().map(|s| link(Some(s)))),
+        " · ",
+    );
+    html!("<div class=\"Box-row f6\">Fails on: {links}</div>")
 }
 
 fn system_badge(b: &Build) -> Html {
@@ -1030,7 +1074,8 @@ fn system_badge(b: &Build) -> Html {
     )
 }
 
-fn item_html(i: &Item) -> Html {
+/// `system` is the one whose log and build the row links to.
+fn item_html(i: &Item, system: Option<&str>) -> Html {
     let title = match (&i.kind, i.subject()) {
         // the job's name, which the page of the index attribute explains
         (k, Some(sub)) => html!(
@@ -1066,7 +1111,7 @@ fn item_html(i: &Item) -> Html {
     let first = i
         .builds
         .iter()
-        .find(|b| b.why == Why::Failed)
+        .find(|b| b.why == Why::Failed && system.is_none_or(|s| b.system == s))
         .or(i.builds.first());
     let links = first
         .map(|b| {
@@ -1254,20 +1299,29 @@ async fn page(
             "The server is reading the newest evaluation from Hydra. Come back in a few minutes."
         })
     } else if tab == "pick" {
+        let system = q.system.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let keep = system
+            .map(|s| format!("&system={}", crate::github::urlencode(s)))
+            .unwrap_or_default();
+        let on = system.map(|s| html!(" on {s}")).unwrap_or_default();
         let seed = q.seed.unwrap_or_else(|| Utc::now().timestamp() as u64);
-        match pick(&app, seed) {
+        let picked = match pick(&app, seed, system) {
             Some(i) => {
-                let note = Html::from(if i.unowned() {
-                    "A package with no maintainer that fails itself: nobody else is on it. \
-                     Fix it, and add yourself to <code>meta.maintainers</code> if you like it."
+                let note = if i.unowned() {
+                    html!(
+                        "A package with no maintainer that fails itself{on}: nobody else is on it. \
+                         Fix it, and add yourself to <code>meta.maintainers</code> if you like it."
+                    )
                 } else {
-                    "Every failure with no maintainer is taken: here is one with maintainers. Ask them first in the pull request."
-                });
+                    html!(
+                        "Every failure{on} with no maintainer is taken: here is one with maintainers. Ask them first in the pull request."
+                    )
+                };
                 html!(
-                    "<div class=\"Box mb-4\"><div class=\"Box-row f6 color-fg-muted\">{note}</div>{}\
-                     <div class=\"Box-row\"><a class=\"btn btn-sm\" href=\"{PATH}?tab=pick&amp;seed={}\">Another one</a> \
-                     <span class=\"f6 color-fg-muted ml-2\">Read the log, then <a href=\"https://github.com/NixOS/nixpkgs/blob/master/CONTRIBUTING.md\">open a pull request</a> against {}.</span></div></div>",
-                    item_html(&i),
+                    "<div class=\"Box-row f6 color-fg-muted\">{note}</div>{}\
+                     <div class=\"Box-row\"><a class=\"btn btn-sm\" href=\"{PATH}?tab=pick{keep}&amp;seed={}\">Another one</a> \
+                     <span class=\"f6 color-fg-muted ml-2\">Read the log, then <a href=\"https://github.com/NixOS/nixpkgs/blob/master/CONTRIBUTING.md\">open a pull request</a> against {}.</span></div>",
+                    item_html(&i, system),
                     seed.wrapping_add(1),
                     if snap.branched {
                         "master, with a backport, or the release branch"
@@ -1276,8 +1330,10 @@ async fn page(
                     }
                 )
             }
-            None => empty("No direct failure to pick right now."),
-        }
+            None => empty(html!("No direct failure{on} to pick right now.")),
+        };
+        let systems = system_links(&snap.systems(), system);
+        html!("<div class=\"Box mb-4\">{systems}{picked}</div>")
     } else {
         let all = list(&app, tab, login, q_text);
         let start: usize = q
@@ -1287,7 +1343,7 @@ async fn page(
             .unwrap_or(0)
             .min(all.len());
         let end = (start + ROWS).min(all.len());
-        let rows: Html = all[start..end].iter().map(item_html).collect();
+        let rows: Html = all[start..end].iter().map(|i| item_html(i, None)).collect();
         let lead = Html::from(match tab {
             "yours" => {
                 "The packages you maintain, through a team, or watch, that fail. The ones that fail themselves come first; the others wait on a dependency."
@@ -1642,7 +1698,7 @@ mod tests {
         let other = &items[1];
         assert!(!other.indexed, "another Python is not the alias");
         assert_eq!(other.attr.as_deref(), Some("python313Packages.certifi"));
-        let html = item_html(it).to_string();
+        let html = item_html(it, None).to_string();
         assert!(html.contains("/p/python3Packages.certifi"), "{html}");
         assert!(html.contains("python314Packages.certifi"), "{html}");
     }
@@ -1710,5 +1766,114 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    /// `a` has no maintainer: it fails on x86_64-linux and only waits on a
+    /// dependency on aarch64-darwin. `b` has one and fails on aarch64-darwin.
+    fn two_systems() -> Shared {
+        let app = crate::sets::tests::app(&["a", "b"]);
+        app.index
+            .write()
+            .unwrap()
+            .pkgs
+            .get_mut("b")
+            .unwrap()
+            .maintainers = vec!["alice".into()];
+        let linux = eval(
+            "nixos/release-26.11",
+            10,
+            1,
+            vec![row(1, "nixpkgs.a.x86_64-linux", "Failed", "x86_64-linux")],
+        );
+        let darwin = eval(
+            "nixpkgs/nixpkgs-26.11-darwin",
+            11,
+            1,
+            vec![
+                row(2, "a.aarch64-darwin", "Dependency failed", "aarch64-darwin"),
+                row(3, "b.aarch64-darwin", "Failed", "aarch64-darwin"),
+            ],
+        );
+        *app.hydra.zhf.snapshot.write().unwrap() = Arc::new(Snapshot {
+            sources: sources(Some("26.11")),
+            evals: vec![linux, darwin],
+            ..Default::default()
+        });
+        app
+    }
+
+    #[test]
+    fn a_pick_fails_itself_on_the_chosen_system() {
+        let app = two_systems();
+        let names = |system: Option<&str>| -> std::collections::BTreeSet<String> {
+            (0..50)
+                .filter_map(|seed| pick(&app, seed, system))
+                .map(|i| i.kind.name().to_string())
+                .collect()
+        };
+        assert_eq!(names(None), ["a".to_string()].into());
+        assert_eq!(names(Some("x86_64-linux")), ["a".to_string()].into());
+        // `a` only waits there, so the one with a maintainer is left.
+        assert_eq!(names(Some("aarch64-darwin")), ["b".to_string()].into());
+        assert!(names(Some("riscv64-linux")).is_empty());
+        let v = value(&app, "pick", None, "", None, None, Some("aarch64-darwin")).unwrap();
+        assert_eq!(v["pick"]["name"], "b");
+        let v = value(&app, "pick", None, "", None, None, Some("nope")).unwrap();
+        assert!(v["pick"].is_null());
+    }
+
+    async fn pick_page(app: &Shared, system: Option<&str>) -> String {
+        let q = ZhfQuery {
+            tab: Some("pick".into()),
+            q: None,
+            after: None,
+            seed: Some(7),
+            system: system.map(String::from),
+        };
+        let r = page(State(app.clone()), HeaderMap::new(), Query(q)).await;
+        let b = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(b.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_pick_page_keeps_the_system() {
+        let app = two_systems();
+        let any = pick_page(&app, None).await;
+        for system in ["x86_64-linux", "aarch64-darwin"] {
+            let link = format!("href=\"/zhf?tab=pick&amp;system={system}\"");
+            assert!(any.contains(&link), "{any}");
+        }
+        let darwin = pick_page(&app, Some("aarch64-darwin")).await;
+        assert!(
+            darwin.contains("href=\"/zhf?tab=pick&amp;system=aarch64-darwin&amp;seed=8\""),
+            "{darwin}"
+        );
+        assert!(
+            darwin.contains("Every failure on aarch64-darwin with no maintainer is taken"),
+            "{darwin}"
+        );
+        // The log is the one of the chosen system, not of the first failure:
+        // `b` now fails on x86_64-linux too, which sorts after its darwin.
+        let old = app.hydra.zhf.snapshot();
+        let mut linux = old.evals[0].clone();
+        linux.rows = vec![row(4, "nixpkgs.b.x86_64-linux", "Failed", "x86_64-linux")];
+        let new = Arc::new(Snapshot {
+            sources: old.sources.clone(),
+            evals: vec![linux, old.evals[1].clone()],
+            ..Default::default()
+        });
+        *app.hydra.zhf.snapshot.write().unwrap() = new;
+        let linux = pick_page(&app, Some("x86_64-linux")).await;
+        assert!(linux.contains("/build/4/nixlog"), "{linux}");
+
+        let none = pick_page(&app, Some("<script>x")).await;
+        assert!(!none.contains("<script>x"), "{none}");
+        assert!(
+            none.contains("No direct failure on &lt;script&gt;x"),
+            "{none}"
+        );
+        assert!(none.contains("system=x86_64-linux\""), "{none}");
     }
 }

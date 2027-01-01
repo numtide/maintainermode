@@ -323,13 +323,18 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[
     },
     Endpoint {
         path: "/api/v1/zhf",
-        about: "Zero Hydra Failures: the campaign, its Hydra jobsets, the failing builds now and at the start, the burndown, and the failing jobs of one tab, paged. yours: the packages the caller maintains or watches. unowned: packages with no maintainer that fail themselves. all: every failing job. pick: one direct failure at random, a package with no maintainer when there is one.",
+        about: "Zero Hydra Failures: the campaign, its Hydra jobsets, the failing builds now and at the start, the burndown, and the failing jobs of one tab, paged. yours: the packages the caller maintains or watches. unowned: packages with no maintainer that fail themselves. all: every failing job. pick: one direct failure at random, a package with no maintainer when there is one, on one system with system.",
         params: &[
             opt("tab", Type::OneOf(&ZHF_TABS), "the tab: all by default"),
             opt(
                 "q",
                 Type::Text,
                 "keep the jobs whose name or maintainer has this",
+            ),
+            opt(
+                "system",
+                Type::Text,
+                "with tab=pick: a system like x86_64-linux; the pick fails itself there",
             ),
             LIMIT_P,
             CURSOR_P,
@@ -563,6 +568,10 @@ pub(crate) const PAGES: &[(&str, Cover<&[&str]>)] = &[
     ("/zhf?tab=unowned", By(&["/api/v1/zhf?tab=unowned"])),
     ("/zhf?tab=all", By(&["/api/v1/zhf?tab=all"])),
     ("/zhf?tab=pick", By(&["/api/v1/zhf?tab=pick"])),
+    (
+        "/zhf?tab=pick&system=",
+        By(&["/api/v1/zhf?tab=pick&system=<system>"]),
+    ),
     ("/packages", By(&["/api/v1/search", "/api/v1/mine"])),
     ("/packages?q=", By(&["/api/v1/search?q=<name>"])),
     ("/search", By(&["/api/v1/search"])),
@@ -852,6 +861,7 @@ pub(crate) struct Args {
     pub limit: Option<usize>,
     pub cursor: Option<String>,
     pub tab: Option<String>,
+    pub system: Option<String>,
 }
 
 impl Args {
@@ -1025,8 +1035,16 @@ pub(crate) async fn answer(
                 return Err(Fail::SignIn);
             }
             private = tab == "yours";
-            crate::zhf::value(app, tab, caller, &text(&a.q), a.limit, a.cursor.as_deref())
-                .map_err(Fail::Bad)?
+            crate::zhf::value(
+                app,
+                tab,
+                caller,
+                &text(&a.q),
+                a.limit,
+                a.cursor.as_deref(),
+                Args::text(&a.system),
+            )
+            .map_err(Fail::Bad)?
         }
         "/api/v1/packages/:name" => {
             let n = text(&a.name);
@@ -1537,6 +1555,7 @@ pub(crate) mod tests {
                 .iter()
                 .map(|(id, _)| format!("/zhf?tab={id}")),
         );
+        v.push("/zhf?tab=pick&system=".into());
         v.extend(crate::profile::views());
         v.extend(crate::access::tests::views());
         v.extend(
