@@ -298,6 +298,10 @@ impl Filter {
                         .push(Problem::new(&t.raw, format!("no in:{v}")));
                 }
             }
+            // `-has:maintainer`, in the words of `team:none`.
+            "by" | "maintainer" if v.eq_ignore_ascii_case("none") => {
+                self.has.push((!t.neg, Has::Maintainer));
+            }
             "by" | "maintainer" => {
                 let login = v.trim_start_matches('@').to_lowercase();
                 if !crate::catalog::valid_login(&login) {
@@ -731,6 +735,24 @@ mod tests {
             &t,
             Some(&failing)
         ));
+    }
+
+    #[test]
+    fn maintainer_none_is_no_maintainer() {
+        let t = Traits::default();
+        let alone = pkg(&[], &[]);
+        let of_team = pkg(&[], &["python"]);
+        let owned = pkg(&["Alice"], &[]);
+        for q in ["maintainer:none", "by:None"] {
+            let f = Filter::parse(q);
+            assert!(f.problems.is_empty(), "{:?}", f.problems);
+            assert!(f.keeps("hello", &alone, &t, None), "{q}");
+            assert!(f.keeps("hello", &of_team, &t, None), "{q}");
+            assert!(!f.keeps("hello", &owned, &t, None), "{q}");
+        }
+        let f = Filter::parse("-maintainer:none");
+        assert!(!f.keeps("hello", &alone, &t, None));
+        assert!(f.keeps("hello", &owned, &t, None));
     }
 
     #[test]

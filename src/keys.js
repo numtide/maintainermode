@@ -261,7 +261,7 @@
     ["has:", "an open PR, an issue, a maintainer, packaging gaps…"],
     ["-has:", "without one"],
     ["in:", "a package set, such as python3Packages"],
-    ["by:", "a maintainer"],
+    ["by:", "a maintainer; maintainer:none for no maintainer"],
     ["-maintainer:", "a maintainer left out"],
     ["team:", "the packages of a team; team:none for no team"],
     ["-team:", "a team left out"],

@@ -320,7 +320,7 @@ fn filter_help() -> Html {
     html!(
         "<p class=\"mt-3\">Or packages with a trait, with the words of <a href=\"https://nixkeeper.com/\">nixkeeper</a> \
          and GitHub: <code>is:outdated -has:pr in:python3Packages</code>. A <code>-</code> leaves them out. \
-         <code>in:</code> is a package set, <code>by:</code> a maintainer, <code>-maintainer:</code> one left out, \
+         <code>in:</code> is a package set, <code>by:</code> a maintainer (<code>maintainer:none</code>), <code>-maintainer:</code> one left out, \
          <code>team:</code> a team (<code>team:none</code>, <code>-team:</code>), \
          <code>sort:az</code> and <code>order:reverse</code> the order; the highest risk comes first otherwise.</p>\
          <ul class=\"ml-3\">{is}{has}</ul>\
