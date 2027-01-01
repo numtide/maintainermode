@@ -1,6 +1,6 @@
 //! Who knows which part of nixpkgs. Three derived sources, unioned:
 //! `meta.maintainers` from evaluating nixpkgs, `ci/OWNERS`, and the
-//! directories a person changed in merged pull requests over the last year.
+//! packages and files a person changed in merged pull requests over the last year.
 //! Opt-in tags go on top.
 
 use anyhow::{Context, Result};
@@ -91,6 +91,45 @@ pub fn area_key(path: &str) -> String {
         Some((dir, "default.nix" | "package.nix")) => dir.to_string(),
         _ => path.to_string(),
     }
+}
+
+/// Files where each new package, module, test or release note adds a line. A
+/// change there says nothing about what a person works on.
+const LISTS: [&str; 8] = [
+    "pkgs/top-level",
+    "maintainers/maintainer-list.nix",
+    "nixos/modules/module-list.nix",
+    "nixos/tests/all-tests.nix",
+    "nixos/doc/manual/release-notes",
+    "doc/release-notes",
+    "nixos/doc/manual/redirects.json",
+    "doc/redirects.json",
+];
+
+/// Trees where the directory of a `default.nix` is one package, module or
+/// test. Elsewhere, as in `lib` or `nixos/doc/manual`, it is a whole tree.
+const PARTS: [&str; 3] = ["pkgs", "nixos/modules", "nixos/tests"];
+
+/// The part of nixpkgs a person knows after a change of `path`: the package
+/// directory for any file under `pkgs/by-name`, the [`area_key`] in the other
+/// [`PARTS`], else the file.
+/// Nothing for a file of [`LISTS`].
+pub fn worked_on(path: &str) -> Option<String> {
+    if LISTS.iter().any(|l| under(path, l)) {
+        return None;
+    }
+    let by_name = path.strip_prefix("pkgs/by-name/").and_then(|rest| {
+        let mut parts = rest.split('/');
+        let (shard, name, _file) = (parts.next()?, parts.next()?, parts.next()?);
+        Some(format!("pkgs/by-name/{shard}/{name}"))
+    });
+    Some(by_name.unwrap_or_else(|| {
+        if PARTS.iter().any(|t| under(path, t)) {
+            area_key(path)
+        } else {
+            path.to_string()
+        }
+    }))
 }
 
 pub fn under(path: &str, prefix: &str) -> bool {
@@ -501,6 +540,48 @@ mod tests {
         assert_eq!(
             area_key("nixos/modules/services/x.nix"),
             "nixos/modules/services/x.nix"
+        );
+    }
+
+    #[test]
+    fn a_change_covers_what_the_person_worked_on_and_not_the_tree_around_it() {
+        let area = |changed: &[&str]| Area {
+            committed: changed.iter().filter_map(|p| worked_on(p)).collect(),
+            ..Default::default()
+        };
+        let covers = |a: &Area, f: &str| a.covers(&[f.to_string()]);
+        let hello = "pkgs/by-name/he/hello/package.nix";
+
+        let a = area(&["pkgs/README.md", "nixos/modules/services/x.nix"]);
+        assert!(covers(&a, "pkgs/README.md"));
+        assert!(!covers(&a, hello));
+        assert!(covers(&a, "nixos/modules/services/x.nix"));
+        assert!(!covers(&a, "nixos/modules/services/y.nix"));
+
+        for list in [
+            "nixos/modules/module-list.nix",
+            "nixos/tests/all-tests.nix",
+            "maintainers/maintainer-list.nix",
+            "pkgs/top-level/all-packages.nix",
+            "pkgs/top-level/default.nix",
+            "nixos/doc/manual/release-notes/rl-2705.section.md",
+        ] {
+            assert!(area(&[list]).committed.is_empty(), "{list}");
+        }
+
+        for file in ["package.nix", "update.sh", "patches/fix.patch"] {
+            let a = area(&[&format!("pkgs/by-name/he/hello/{file}")]);
+            assert!(covers(&a, hello), "{file}");
+            assert!(!covers(&a, "pkgs/by-name/he/hello2/package.nix"), "{file}");
+        }
+        let notes = "nixos/doc/manual/release-notes/rl-2705.section.md";
+        assert!(!covers(&area(&["nixos/doc/manual/default.nix"]), notes));
+        assert!(!covers(&area(&["lib/default.nix"]), "lib/types.nix"));
+        let nginx = "nixos/modules/services/web-servers/nginx";
+        assert_eq!(area(&[&format!("{nginx}/default.nix")]).committed, [nginx]);
+        assert_eq!(
+            area(&["pkgs/by-name/README.md", "pkgs/tools/x/default.nix"]).committed,
+            ["pkgs/by-name/README.md", "pkgs/tools/x"]
         );
     }
 

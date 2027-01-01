@@ -524,8 +524,9 @@ pub async fn refresh_live(store: &Store, client: &mut Client, numbers: &[u64]) -
 /// Pages of 100 pull requests that [`committed_paths`] reads at most.
 const COMMITTED_PAGES: usize = 5;
 
-/// Directories a person changed in merged pull requests over the last year,
-/// read with that person's own token, from the newest 500 pull requests.
+/// What a person worked on in merged pull requests over the last year (see
+/// [`crate::area::worked_on`]), read with that person's own token, from the
+/// newest 500 pull requests.
 pub async fn committed_paths(token: &str, login: &str) -> Result<Vec<String>> {
     let since = (Utc::now() - Duration::days(365)).format("%Y-%m-%d");
     let query = "query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 100, after: $after) {
@@ -545,8 +546,7 @@ pub async fn committed_paths(token: &str, login: &str) -> Result<Vec<String>> {
             nodes(search)
                 .flat_map(|pr| nodes(&pr["files"]))
                 .filter_map(|f| f["path"].as_str())
-                .map(|p| p.rsplit_once('/').map_or("", |(d, _)| d).to_string())
-                .filter(|d| !d.is_empty()),
+                .filter_map(crate::area::worked_on),
         );
         after = next_cursor(search);
         if after.is_none() {
