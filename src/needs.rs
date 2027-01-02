@@ -347,7 +347,19 @@ fn advisory(i: &Inputs, attr: &str, why: Why) -> Option<Item> {
         .into_iter()
         .filter_map(|(a, v)| {
             let note = on_machine(attr, a, v, mine)?;
-            let mut s = Serious::of(&a.code, a.url(), &crate::severity::worst(i.h, &a.cves))?;
+            let assessment = i.h.assessment(attr, &a.code);
+            let cves = a.cves.iter().filter(|id| {
+                use crate::affected::{Check, check};
+                if let Some(version) = mine {
+                    match check(a.ranges_for(id), &a.title, attr, version) {
+                        Check::Affected => return true,
+                        Check::NotAffected => return false,
+                        Check::Unknown => {}
+                    }
+                }
+                !assessment.for_cve(id).fixed()
+            });
+            let mut s = Serious::of(&a.code, a.url(), &crate::severity::worst(i.h, cves))?;
             s.note = note;
             Some(s)
         })
@@ -1549,6 +1561,21 @@ mod tests {
         w.s = s;
         w.machines = vec!["unbound".into()];
         assert!(keys(&w.items()).is_empty());
+    }
+
+    #[test]
+    fn a_machine_only_gets_alerts_for_the_serious_cves_that_can_affect_it() {
+        let (index, h, s, _) = crate::catalog::tests::mixed_advisory("1.25.0");
+        let mut w = World::new();
+        w.index = index;
+        w.h = h;
+        w.s = s;
+        w.machines = vec!["unbound".into()];
+        assert_eq!(keys(&w.items()), ["adv:unbound"]); // could be on stable
+        w.versions.insert("unbound".into(), "1.26.1".into());
+        assert!(w.items().is_empty()); // only the low CVE affects this version
+        w.versions.insert("unbound".into(), "1.25.0".into());
+        assert_eq!(keys(&w.items()), ["adv:unbound"]);
     }
 
     #[test]

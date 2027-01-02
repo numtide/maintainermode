@@ -215,14 +215,20 @@ fn title_contradicts(title: &str, v: &str) -> bool {
 
 /// The verdict of one advisory for one version: affected when one CVE is.
 /// A CVE whose ranges do not decide falls back on the title.
-pub fn check(ranges: &[Ranges], title: &str, attr: &str, v: &str) -> Check {
+pub fn check<'a>(
+    ranges: impl IntoIterator<Item = &'a Ranges>,
+    title: &str,
+    attr: &str,
+    v: &str,
+) -> Check {
     let Some(v) = clean(v) else {
         return Check::Unknown;
     };
     let title_rows: Vec<(String, String)> = title_constraint(title, attr).into_iter().collect();
     let by_title = || check_constraints(&title_rows, &v);
     let mut all_clear = true;
-    if ranges.is_empty() {
+    let mut ranges = ranges.into_iter().peekable();
+    if ranges.peek().is_none() {
         match by_title() {
             Check::NotAffected => {}
             c => return c,
@@ -247,10 +253,18 @@ pub fn check(ranges: &[Ranges], title: &str, attr: &str, v: &str) -> Check {
 }
 
 /// The release that fixed `v`: the highest `<` bound at or below it.
-pub fn fixed_in(ranges: &[Ranges], title: &str, attr: &str, v: &str) -> Option<String> {
-    let title = title_constraint(title, attr);
+pub fn fixed_in<'a>(
+    ranges: impl IntoIterator<Item = &'a Ranges> + Clone,
+    title: &str,
+    attr: &str,
+    v: &str,
+) -> Option<String> {
+    // The title can name a later fix for a different CVE in the issue.
+    // Use it only when these ranges actually needed the title to decide.
+    let title = title_constraint(title, attr)
+        .filter(|_| check(ranges.clone(), "", attr, v) == Check::Unknown);
     let rows = ranges
-        .iter()
+        .into_iter()
         .flat_map(|r| r.constraints.iter())
         .chain(title.iter())
         .filter(|(s, _)| s == "affected");
@@ -312,22 +326,22 @@ impl Verdict {
 
 /// `channels` holds the version of each channel read; one that lacks the
 /// attribute is left out. No channel read means master decides alone.
-pub fn judge(
-    ranges: &[Ranges],
+pub fn judge<'a>(
+    ranges: impl IntoIterator<Item = &'a Ranges> + Clone,
     title: &str,
     attr: &str,
     master: &str,
     channels: &[(&str, &str, bool)],
 ) -> Verdict {
-    match check(ranges, title, attr, master) {
+    match check(ranges.clone(), title, attr, master) {
         Check::Affected => return Verdict::Affects,
         Check::Unknown => return Verdict::Unknown,
         Check::NotAffected => {}
     }
-    let fixed_in = fixed_in(ranges, title, attr, master);
+    let fixed_in = fixed_in(ranges.clone(), title, attr, master);
     let mut lags = Vec::new();
     for (channel, version, stable) in channels {
-        match check(ranges, title, attr, version) {
+        match check(ranges.clone(), title, attr, version) {
             Check::Affected => lags.push(Lag {
                 channel: channel.to_string(),
                 version: version.to_string(),
@@ -599,6 +613,10 @@ mod tests {
         };
         let one = std::slice::from_ref(&r);
         assert_eq!(fixed_in(one, "", "x", "4.3.5").as_deref(), Some("4.3.3"));
+        assert_eq!(
+            fixed_in(one, "x < 4.3.5", "x", "4.3.5").as_deref(),
+            Some("4.3.3")
+        );
         assert_eq!(fixed_in(one, "", "x", "4.2.9").as_deref(), Some("4.2.9"));
         assert_eq!(fixed_in(&[r], "", "x", "4.1"), None);
         assert_eq!(

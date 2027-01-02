@@ -506,7 +506,7 @@ impl Traits {
         let osv = h.osv_extra(attr);
         let vulnerable = !open.is_empty() || !osv.is_empty();
         let band = vulnerable.then(|| {
-            crate::catalog::package::rated(h, &open)
+            crate::catalog::package::rated(h, attr, &open)
                 .into_iter()
                 .map(|(_, w)| w.band)
                 .chain(
@@ -524,6 +524,7 @@ impl Traits {
         let score = score::score(
             h,
             &score::Input {
+                attr,
                 package: p,
                 advisories: &all,
                 osv: &osv_worst,
