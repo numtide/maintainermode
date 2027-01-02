@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "rev": "0000000000000000000000000000000000000000",
+  "tracker_at": "2026-12-10T07:00:00Z",
+  "packages": {
+    "absent": {
+      "pname": "absent",
+      "version": "1.0",
+      "advisories": []
+    },
+    "inetutils": {
+      "pname": "inetutils",
+      "version": "2.7",
+      "advisories": [
+        {
+          "code": "NIXPKGS-2026-0082",
+          "cves": ["CVE-2026-24061"],
+          "title": "telnetd in GNU Inetutils through 2.7 allows remote authentication bypass",
+          "issue": null,
+          "ranges": [
+            { "cve": "CVE-2026-24061", "constraints": [["affected", "=<2.7"]] }
+          ],
+          "severity": {
+            "band": "critical",
+            "cvss": 9.8,
+            "from": "cve",
+            "epss": 0.9925,
+            "percentile": 0.99938,
+            "exploitation": "active"
+          },
+          "verdict": { "status": "affects_master" }
+        }
+      ]
+    },
+    "not-a-package": {
+      "pname": "not-a-package",
+      "version": "1.0",
+      "advisories": []
+    },
+    "removed-alias": {
+      "pname": "removed-alias",
+      "version": "1.0",
+      "advisories": []
+    },
+    "unbound": {
+      "pname": "unbound",
+      "version": "1.26.1",
+      "advisories": [
+        {
+          "code": "NIXPKGS-2026-2615",
+          "cves": ["CVE-2026-26001"],
+          "title": "unbound: security issues < 1.26.1",
+          "issue": 564154,
+          "ranges": [
+            {
+              "cve": "CVE-2026-26001",
+              "constraints": [["affected", "<1.26.1"]]
+            }
+          ],
+          "severity": {
+            "band": "high",
+            "cvss": 7.5,
+            "from": "cve",
+            "epss": 0.002,
+            "percentile": 0.4,
+            "exploitation": null
+          },
+          "verdict": { "status": "fixed_everywhere", "fixed_in": "1.26.1" }
+        }
+      ]
+    }
+  }
+}

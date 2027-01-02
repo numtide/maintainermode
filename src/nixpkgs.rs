@@ -17,7 +17,7 @@ const RULES: &str = include_str!("../docs/rules.md");
 
 const REPO: &str = "https://github.com/numtide/maintainermode/blob/main";
 
-const DOCS: [(&str, &str, &str); 10] = [
+const DOCS: [(&str, &str, &str); 11] = [
     (
         "health",
         "Package pages, the risk score, upstream versions and channels.",
@@ -42,6 +42,11 @@ const DOCS: [(&str, &str, &str); 10] = [
         "api",
         "The JSON API, its paging, and the command line.",
         include_str!("../docs/api.md"),
+    ),
+    (
+        "audit",
+        "Check a system against the open advisories on your own machine.",
+        include_str!("../docs/audit.md"),
     ),
     (
         "events",

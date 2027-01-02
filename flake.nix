@@ -25,6 +25,9 @@
       ];
       forAll = nixpkgs.lib.genAttrs systems;
       treefmtFor = system: treefmt-nix.lib.evalModule nixpkgs.legacyPackages.${system} ./treefmt.nix;
+      # `maintainer-mode audit` evaluates nothing, so its package leaves the
+      # evaluator out
+      auditPackage = system: self.packages.${system}.maintainer-mode.override { evaluator = null; };
     in
     {
       packages = forAll (
@@ -99,6 +102,37 @@
         }
         // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           vm = import ./nix/test.nix { inherit self pkgs; };
+          audit = import ./nix/audit/test.nix {
+            inherit pkgs;
+            maintainer-mode = auditPackage system;
+          };
+          # the audit module evaluates on a NixOS system: the audit is an
+          # input of the system and reads the closure of the system
+          audit-module =
+            let
+              node = nixpkgs.lib.nixosSystem {
+                modules = [
+                  self.nixosModules.audit
+                  {
+                    nixpkgs.hostPlatform = system;
+                    boot.loader.grub.enable = false;
+                    fileSystems."/" = {
+                      device = "none";
+                      fsType = "tmpfs";
+                    };
+                    system.stateVersion = "26.05";
+                    maintainer-mode.audit = {
+                      enable = true;
+                      advisories = ./nix/audit/test-advisories.json;
+                      failOn.exploited = true;
+                    };
+                  }
+                ];
+              };
+            in
+            pkgs.writeText "audit-module-eval" (
+              builtins.unsafeDiscardStringContext node.config.system.build.toplevel.drvPath
+            );
           instance =
             let
               node = nixpkgs.lib.nixosSystem {
@@ -148,6 +182,13 @@
           services.maintainer-mode.package =
             lib.mkDefault
               self.packages.${pkgs.stdenv.hostPlatform.system}.maintainer-mode;
+        };
+
+      nixosModules.audit =
+        { lib, pkgs, ... }:
+        {
+          imports = [ ./nix/audit/module.nix ];
+          maintainer-mode.audit.package = lib.mkDefault (auditPackage pkgs.stdenv.hostPlatform.system);
         };
 
       nixosModules.instance = {
