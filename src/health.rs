@@ -40,8 +40,7 @@ const STATUSES: [&str; 9] = [
     "newest",
 ];
 const TRACKER: &str = "https://tracker.security.nixos.org/api/v1/issues";
-/// The tracker ignores `limit` and sends 10 issues a page: 3094 issues on
-/// 2026-10-17 are 310 pages, about 13 minutes a day with the pause.
+/// The tracker accepts up to 100 issues per page with `page_size`.
 const TRACKER_PAGES: usize = 400;
 /// The tracker answers 429 after about 30 quick pages.
 const TRACKER_PAUSE: Duration = Duration::from_millis(2500);
@@ -344,6 +343,15 @@ fn publish(app: &App, h: &Health) {
     app.recompute_packages();
 }
 
+/// Replace the whole sweep so a package ignored since the last read also
+/// leaves the cache, the feeds and the unread counts.
+fn publish_tracker(app: &App, h: &mut Health, advisories: BTreeMap<String, Vec<Advisory>>) {
+    h.advisories = advisories;
+    h.tracker_at = Some(Utc::now());
+    publish(app, h);
+    crate::notify::recount(app);
+}
+
 /// One attribute per package name, plus every attribute someone maintains
 /// or watches, with a source that can be asked directly.
 fn candidates(app: &App) -> Vec<crate::upstream::Candidate> {
@@ -425,11 +433,7 @@ pub async fn run(app: Arc<App>, nvd_key: Option<crate::secret::Secret>) {
         }
         if stale(h.tracker_at) {
             match tracker().await {
-                Ok(a) => {
-                    h.advisories = a;
-                    h.tracker_at = Some(Utc::now());
-                    publish(&app, &h);
-                }
+                Ok(a) => publish_tracker(&app, &mut h, a),
                 Err(e) => tracing::warn!("security tracker: {e:#}"),
             }
         }
@@ -628,8 +632,11 @@ fn suggestion_ranges(s: &Value) -> Vec<(String, crate::affected::Ranges)> {
     packages
         .as_object()
         .into_iter()
-        .flat_map(|m| m.keys())
-        .map(|attr| {
+        .flatten()
+        // Only an explicit ignore rules out a match. Older responses can
+        // lack a status, and a branch's version status is a separate field.
+        .filter(|(_, entry)| entry["status"] != "ignored")
+        .map(|(attr, _)| {
             let constraints = crate::affected::products_for(attr, &names)
                 .into_iter()
                 .flat_map(|i| products[i]["version_constraints"].as_array())
@@ -653,25 +660,24 @@ pub fn read_page(page: &Value, out: &mut BTreeMap<String, Vec<Advisory>>) {
         let Some(code) = issue["code"].as_str() else {
             continue;
         };
-        let suggestions = issue["suggestions"].as_array().cloned().unwrap_or_default();
-        let mut cves: Vec<String> = suggestions
-            .iter()
-            .filter_map(|s| s["cve_id"].as_str().map(String::from))
-            .collect();
-        cves.sort();
-        cves.dedup();
+        let number = issue["github_issue"]["number"]
+            .as_u64()
+            .or_else(|| issue["github_issue_url"].as_str().and_then(issue_number));
         let mut by_attr: BTreeMap<String, Vec<crate::affected::Ranges>> = BTreeMap::new();
-        for s in &suggestions {
+        for s in issue["suggestions"].as_array().into_iter().flatten() {
             for (attr, r) in suggestion_ranges(s) {
                 by_attr.entry(attr).or_default().push(r);
             }
         }
         for (attr, ranges) in by_attr {
+            let mut cves: Vec<String> = ranges.iter().filter_map(|r| r.cve.clone()).collect();
+            cves.sort();
+            cves.dedup();
             out.entry(attr).or_default().push(Advisory {
                 code: code.to_string(),
-                cves: cves.clone(),
+                cves,
                 title: issue["title"].as_str().unwrap_or(code).to_string(),
-                issue: issue["github_issue_url"].as_str().and_then(issue_number),
+                issue: number,
                 ranges,
             });
         }
@@ -683,7 +689,7 @@ pub fn read_page(page: &Value, out: &mut BTreeMap<String, Vec<Advisory>>) {
 pub async fn tracker() -> Result<BTreeMap<String, Vec<Advisory>>> {
     let http = http(Duration::from_secs(60));
     let mut out: BTreeMap<String, Vec<Advisory>> = BTreeMap::new();
-    let mut url = format!("{TRACKER}?expand=suggestions&limit=100");
+    let mut url = format!("{TRACKER}?expand=suggestions&page_size=100");
     for n in 0..TRACKER_PAGES {
         let fetched = async {
             anyhow::Ok(
@@ -1004,6 +1010,85 @@ mod tests {
         assert_eq!(issue_number("https://example.org/1"), None);
     }
 
+    #[tokio::test]
+    async fn a_tracker_refresh_drops_ignored_matches_even_from_the_cache_and_inbox() {
+        let app = crate::sets::tests::app(&["perlPackages.Clone", "rclone-ui"]);
+        {
+            let mut index = app.index.write().unwrap();
+            for (attr, version) in [("perlPackages.Clone", "0.46"), ("rclone-ui", "3.7.7")] {
+                let p = index.pkgs.get_mut(attr).unwrap();
+                p.pname = attr.into();
+                p.version = version.into();
+                p.maintainers.push("alice".into());
+                index.by_pname.insert(attr.into(), attr.into());
+            }
+        }
+        *app.snapshot.write().unwrap() = Arc::new(crate::web::Snapshot {
+            issues: vec![crate::catalog::tests::dated_issue(603612, Utc::now())],
+            issue_at: [(603612, 0)].into(),
+            ..Default::default()
+        });
+        app.store.put_member("alice", &[]).unwrap();
+        app.store.watch("alice", "pkg:rclone-ui").unwrap();
+        app.hydra
+            .keep(&Hydra::package_job("rclone-ui"), &Last::Missing);
+
+        // Trimmed from /api/v1/issues/NIXPKGS-2026-3980?expand=suggestions.
+        let issue: Value =
+            serde_json::from_str(include_str!("testdata/NIXPKGS-2026-3980.json")).unwrap();
+        let read = |issue: Value| {
+            let mut out = BTreeMap::new();
+            read_page(&serde_json::json!({"results": [issue]}), &mut out);
+            out
+        };
+        // Before triage, a match without a usable range still counts.
+        let mut earlier = issue.clone();
+        earlier["suggestions"][0]["packages"]["rclone-ui"]["status"] = "active".into();
+        let mut h = Health::default();
+        publish_tracker(&app, &mut h, read(earlier));
+        let detail = crate::catalog::package::value(&app, "rclone-ui")
+            .await
+            .unwrap();
+        assert_eq!(
+            detail["advisories"][0]["cves"],
+            serde_json::json!(["CVE-2026-151077"])
+        );
+        assert_eq!(
+            detail["advisories"][0]["verdict"]["status"],
+            "unknown_range"
+        );
+        assert_eq!(detail["flags"]["risk"], 5);
+        assert_eq!(app.packages.read().unwrap().with_advisories, 2);
+        assert_eq!(app.inbox.get("alice"), 1);
+
+        let mut h = crate::web::load_health(&app.store);
+        publish_tracker(&app, &mut h, read(issue));
+        let cached = crate::web::load_health(&app.store);
+        assert_eq!(cached.advisories.len(), 2);
+        let clone = &cached.advisories["perlPackages.Clone"][0];
+        assert_eq!(
+            clone.cves,
+            ["CVE-2026-151077", "CVE-2026-151078", "CVE-2026-154483"]
+        );
+        assert_eq!(clone.ranges.len(), 3);
+        assert_eq!(clone.issue, Some(603612));
+        let detail = crate::catalog::package::value(&app, "rclone-ui")
+            .await
+            .unwrap();
+        assert_eq!(detail["advisories"], serde_json::json!([]));
+        assert_eq!(detail["flags"]["risk"], 0);
+        assert_eq!(app.packages.read().unwrap().with_advisories, 1);
+        assert_eq!(app.inbox.get("alice"), 0);
+        let index = app.index.read().unwrap();
+        for id in ["NIXPKGS-2026-3980", "CVE-2026-151077"] {
+            let hits = crate::search::find(&app, &app.snap(), &index, &cached, id);
+            assert_eq!(
+                hits.advisories[0].packages,
+                ["perl5Packages.Clone", "perlPackages.Clone"]
+            );
+        }
+    }
+
     #[test]
     fn a_tracker_page_keeps_the_ranges_of_each_attribute() {
         let page = serde_json::json!({ "results": [{
@@ -1017,12 +1102,12 @@ mod tests {
                         { "name": "libcups", "version_constraints": [["affected", "<9"]] },
                         { "name": "cups", "version_constraints": [["affected", "==< 2.4.20"]] }
                     ],
-                    "packages": { "cups": { "branches": {} } }
+                    "packages": { "cups": { "branches": {} }, "cups-filters": { "status": "ignored" } }
                 },
                 {
                     "cve_id": "CVE-2026-2",
                     "affected_products": "[{\"name\":\"CUPS\",\"version_constraints\":[[\"unaffected\",\"==2.4.20\"],[\"affected\",\"<2.4.20\"]]}]",
-                    "packages": "{\"cups\":{},\"cups-filters\":{}}"
+                    "packages": r#"{"cups":{},"cups-filters":{"status":"future"},"other":{"status":"ignored"}}"#
                 }
             ]
         }]});
@@ -1037,7 +1122,12 @@ mod tests {
             [("affected".to_string(), "==< 2.4.20".to_string())]
         );
         assert_eq!(cups.ranges[1].constraints.len(), 2);
-        assert_eq!(out["cups-filters"][0].ranges.len(), 1);
+        let filters = &out["cups-filters"][0];
+        assert_eq!(filters.cves, ["CVE-2026-2"]);
+        assert_eq!(filters.ranges.len(), 1);
+        assert_eq!(filters.ranges[0].cve.as_deref(), Some("CVE-2026-2"));
+        assert!(filters.ranges[0].constraints.is_empty());
+        assert!(!out.contains_key("other"));
         let v = serde_json::to_value(cups).unwrap();
         let back: Advisory = serde_json::from_value(v).unwrap();
         assert_eq!(back.ranges, cups.ranges);

@@ -227,6 +227,10 @@ ranges with the versions that nixpkgs ships. It does not trust a range that
 it cannot read: in doubt, the verdict is "range unknown", and the advisory
 counts as open.
 
+- **Package matches.** The tracker lists packages for each CVE in an
+  advisory. Maintainer Mode skips a package marked `ignored` for that CVE.
+  It keeps matches with an `active`, missing or unfamiliar status, even
+  when the version range is unknown.
 - **Ranges.** The tracker copies the affected versions of each CVE record.
   Maintainer Mode keeps them for each advisory and each attribute. It reads
   these forms: `<1.0`, `=<1.0`, `==1.0`, `==< 1.0`, `==<= 1.0`, `=== 1.0`,
