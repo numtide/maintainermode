@@ -241,7 +241,7 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[
             opt(
                 "sub",
                 Type::Text,
-                "keep the events of one subject, like pkg:hello",
+                "keep the events of one of the subjects, like hello",
             ),
             opt(
                 "show",
@@ -626,7 +626,7 @@ pub(crate) const PAGES: &[(&str, Cover<&[&str]>)] = &[
         "/inbox",
         By(&["/api/v1/inbox", "/api/v1/inbox?show=unread&sort=oldest"]),
     ),
-    ("/inbox?sub=", By(&["/api/v1/inbox?sub=<key>"])),
+    ("/inbox?sub=", By(&["/api/v1/inbox?sub=<subject>"])),
     ("/inbox?kind=mine", By(&["/api/v1/inbox?kind=mine"])),
     ("/inbox?kind=pr", By(&["/api/v1/inbox?kind=pr"])),
     ("/inbox?kind=issue", By(&["/api/v1/inbox?kind=issue"])),
